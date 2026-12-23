@@ -318,3 +318,12 @@ Caused by: java.net.ConnectException: Connection refused: no further information
 	at org.springframework.amqp.rabbit.connection.AbstractConnectionFactory.createBareConnection(AbstractConnectionFactory.java:584)
 	... 50 common frames omitted
 2026-12-23 20:47:55.850 [http-nio-8080-exec-6] INFO  [76089b924369] o.springdoc.api.AbstractOpenApiResource - Init duration for springdoc-openapi is: 2952 ms
+2026-12-23 20:57:58.480 [http-nio-8080-exec-2] WARN  [0387eb8cc47c] t.m.common.web.GlobalExceptionHandler - 业务异常 code=70006 message=验证码错误或已过期
+2026-12-23 21:00:49.142 [http-nio-8080-exec-6] WARN  [376e4981c79a] t.m.common.web.GlobalExceptionHandler - 业务异常 code=70006 message=验证码错误或已过期
+2026-12-23 21:00:55.892 [http-nio-8080-exec-2] INFO  [3d5def6dc08a] t.m.a.service.impl.AdminAuthServiceImpl - 管理员登录 adminId=2135717940610846721 username=admin
+2026-12-23 21:15:50.568 [http-nio-8080-exec-4] WARN  [dddaed72125f] t.m.common.web.GlobalExceptionHandler - 业务异常 code=70006 message=验证码错误或已过期
+2026-12-23 21:15:53.218 [http-nio-8080-exec-10] INFO  [f4f6a65ff517] t.m.a.service.impl.AdminAuthServiceImpl - 管理员登录 adminId=2135717940610846721 username=admin
+2026-12-23 22:20:35.179 [SpringApplicationShutdownHook] INFO  [] o.s.b.w.embedded.tomcat.GracefulShutdown - Commencing graceful shutdown. Waiting for active requests to complete
+2026-12-23 22:20:35.314 [tomcat-shutdown] INFO  [] o.s.b.w.embedded.tomcat.GracefulShutdown - Graceful shutdown complete
+2026-12-23 22:20:35.457 [SpringApplicationShutdownHook] INFO  [] com.zaxxer.hikari.HikariDataSource - merchant-hikari - Shutdown initiated...
+2026-12-23 22:20:35.460 [SpringApplicationShutdownHook] INFO  [] com.zaxxer.hikari.HikariDataSource - merchant-hikari - Shutdown completed.
