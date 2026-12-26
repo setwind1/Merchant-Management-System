@@ -26,7 +26,7 @@ public class AuditLogRecord {
     /** 操作人名称快照。 */
     private String operatorName;
 
-    /** 操作人角色：ADMIN / USER / MERCHANT / SYSTEM。 */
+    /** 操作人角色：ADMIN / USER / MERCHANT / SYSTEM / ANONYMOUS（登录失败时为 ANONYMOUS，仅审计用，不参与认证）。 */
     private String operatorRole;
 
     /** 操作 IP。 */

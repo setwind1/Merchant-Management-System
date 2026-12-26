@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import team1.merchant.common.port.AdminTokenValidationPort;
 import team1.merchant.common.properties.JwtProperties;
 import team1.merchant.common.security.LoginUser;
 import team1.merchant.common.security.Role;
@@ -38,11 +39,14 @@ public class JwtTokenService {
 
     private static final String CLAIM_ROLE = "role";
     private static final String CLAIM_MERCHANT_ID = "mid";
+    /** 管理端令牌版本声明，与 admin.token_version 对应。 */
+    private static final String CLAIM_ADMIN_TOKEN_VERSION = "tv";
     private static final int MIN_SECRET_LENGTH = 32;
     private static final int MIN_EXPIRE_DAYS = 1;
 
     private final JwtProperties properties;
     private final RedisService redisService;
+    private final AdminTokenValidationPort adminTokenValidationPort;
 
     private SecretKey secretKey;
 
@@ -63,6 +67,15 @@ public class JwtTokenService {
      * @param merchantId 商家档案 ID（仅商家身份）
      */
     public IssuedToken issue(Long subjectId, Role role, Long merchantId) {
+        return issue(subjectId, role, merchantId, null);
+    }
+
+    /**
+     * 签发令牌（管理端带令牌版本）。
+     *
+     * @param adminTokenVersion 管理端 token_version；非 ADMIN 身份传 {@code null}
+     */
+    public IssuedToken issue(Long subjectId, Role role, Long merchantId, Integer adminTokenVersion) {
         if (subjectId == null || role == null) {
             throw new IllegalArgumentException("签发令牌缺少主体或身份");
         }
@@ -80,6 +93,12 @@ public class JwtTokenService {
         // 数值型 claim 在反序列化时可能是 Integer 或 Long，统一写成字符串避免类型歧义
         if (merchantId != null) {
             builder.claim(CLAIM_MERCHANT_ID, String.valueOf(merchantId));
+        }
+        if (role == Role.ADMIN) {
+            if (adminTokenVersion == null) {
+                throw new IllegalArgumentException("管理端令牌缺少 token_version");
+            }
+            builder.claim(CLAIM_ADMIN_TOKEN_VERSION, adminTokenVersion);
         }
 
         String token = builder.signWith(secretKey, Jwts.SIG.HS256).compact();
@@ -124,6 +143,17 @@ public class JwtTokenService {
             }
             if (accountId != null && redisService.hasKey(RedisKeys.authBlockedAccount(accountId))) {
                 return null;
+            }
+            if (role == Role.ADMIN) {
+                // 管理端令牌额外校验当前管理员状态与令牌版本：停用、改密、重置密码后旧令牌全部失效。
+                // 该检查不依赖 @RequireModule，字典/统计等无模块注解的管理端接口同样会被拦截。
+                Object tvValue = claims.get(CLAIM_ADMIN_TOKEN_VERSION);
+                if (!(tvValue instanceof Number tvNumber) || adminId == null) {
+                    return null;
+                }
+                if (!adminTokenValidationPort.isTokenValid(adminId, tvNumber.longValue())) {
+                    return null;
+                }
             }
             return new LoginUser(accountId, role, merchantId, adminId, jti);
         } catch (JwtException | IllegalArgumentException e) {

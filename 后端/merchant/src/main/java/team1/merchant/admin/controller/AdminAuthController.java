@@ -7,15 +7,18 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import team1.merchant.admin.captcha.CaptchaService;
 import team1.merchant.admin.dto.AdminLoginRequest;
 import team1.merchant.admin.dto.AdminLoginResponse;
+import team1.merchant.admin.dto.ChangePasswordRequest;
 import team1.merchant.admin.service.AdminAuthService;
 import team1.merchant.auth.security.JwtAuthenticationFilter;
 import team1.merchant.common.api.Result;
+import team1.merchant.common.security.CurrentUser;
 import team1.merchant.common.util.IpUtils;
 
 /**
@@ -50,6 +53,14 @@ public class AdminAuthController {
     @PostMapping("/logout")
     public Result<Void> logout(HttpServletRequest request) {
         adminAuthService.logout(JwtAuthenticationFilter.resolveToken(request));
+        return Result.ok();
+    }
+
+    @Operation(summary = "修改自身密码",
+            description = "校验原密码与新密码强度；成功后该管理员所有已签发令牌失效，需重新登录")
+    @PutMapping("/password")
+    public Result<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        adminAuthService.changePassword(CurrentUser.adminId(), request.oldPassword(), request.newPassword());
         return Result.ok();
     }
 }

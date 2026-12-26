@@ -1,9 +1,11 @@
 package team1.merchant.content.service;
 
 import team1.merchant.common.api.PageResult;
+import team1.merchant.content.dto.AdminTaskRow;
 import team1.merchant.content.dto.TaskCardView;
 import team1.merchant.content.dto.TaskDetailView;
 import team1.merchant.content.dto.TaskPublishRequest;
+import team1.merchant.content.dto.TaskReceiverDetailView;
 import team1.merchant.content.dto.TaskReceiverView;
 import team1.merchant.content.dto.TaskSubmitRequest;
 
@@ -47,4 +49,23 @@ public interface TaskService {
      * 关闭任务：关闭后不再接收新提交。
      */
     void close(Long taskId);
+
+    // ===================== 管理端 =====================
+
+    /**
+     * 管理端任务列表/详情：按状态筛选，返回接收与提交统计。
+     */
+    PageResult<AdminTaskRow> adminList(String status, int page, int size);
+
+    AdminTaskRow adminDetail(Long taskId);
+
+    /**
+     * 管理端任务接收详情：任务信息、接收者信息与全部提交记录。
+     */
+    TaskReceiverDetailView receiverDetail(Long taskId, Long receiverId);
+
+    /**
+     * 一键催办：仅对 WAIT_SUBMIT（含已逾期未提交）的接收者发站内消息，返回发送条数。
+     */
+    int remind(Long taskId);
 }

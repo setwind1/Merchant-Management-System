@@ -49,6 +49,7 @@ public class AuditLogAspect {
     private static final String ROLE_SYSTEM = "SYSTEM";
 
     private final AuditLogWriter auditLogWriter;
+    private final AuditSnapshotMasker auditSnapshotMasker;
 
     @Around("@annotation(auditLog)")
     public Object around(ProceedingJoinPoint joinPoint, AuditLog auditLog) throws Throwable {
@@ -64,6 +65,8 @@ public class AuditLogAspect {
         try {
             Object result = joinPoint.proceed();
             fillFromContext(record);
+            // 写入前对敏感字段掩码，避免明文手机号/证件号进入审计表
+            auditSnapshotMasker.mask(record);
 
             if (auditLog.sensitive()) {
                 if (!StringUtils.hasText(record.getReason())) {
@@ -78,6 +81,7 @@ public class AuditLogAspect {
         } catch (Throwable e) {
             record.setResult(RESULT_FAIL);
             record.setFailReason(truncate(resolveMessage(e), MAX_FAIL_REASON_LENGTH));
+            auditSnapshotMasker.mask(record);
             writeFailureQuietly(record);
             throw e;
         } finally {

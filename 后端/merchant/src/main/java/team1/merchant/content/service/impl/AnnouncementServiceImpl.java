@@ -13,6 +13,8 @@ import team1.merchant.common.error.ErrorCode;
 import team1.merchant.common.exception.BizException;
 import team1.merchant.common.security.Role;
 import team1.merchant.common.util.JsonUtils;
+import team1.merchant.content.dto.AdminAnnouncementReceiverView;
+import team1.merchant.content.dto.AdminAnnouncementRow;
 import team1.merchant.content.dto.AnnouncementCardView;
 import team1.merchant.content.dto.AnnouncementDetailView;
 import team1.merchant.content.dto.AnnouncementPublishRequest;
@@ -56,8 +58,8 @@ public class AnnouncementServiceImpl implements AnnouncementService {
         List<Long> merchantIds = resolveScope(request.scopeType(), request.scopeValue());
 
         LocalDateTime now = LocalDateTime.now();
-        boolean scheduled = ContentConstants.PUBLISH_SCHEDULED.equalsIgnoreCase(request.publishType())
-                && request.publishTime() != null && request.publishTime().isAfter(now);
+        validatePublishRequest(request, now);
+        boolean scheduled = ContentConstants.PUBLISH_SCHEDULED.equalsIgnoreCase(request.publishType());
 
         Announcement announcement = new Announcement();
         announcement.setTitle(request.title().trim());
@@ -84,11 +86,21 @@ public class AnnouncementServiceImpl implements AnnouncementService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void withdraw(Long publisherId, Long announcementId) {
+        Announcement announcement = announcementMapper.selectById(announcementId);
+        if (announcement == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "公告不存在");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (announcement.getExpireTime() != null && !announcement.getExpireTime().isAfter(now)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "公告已过期，不能撤回");
+        }
+        // 允许撤回 PUBLISHED 与 SCHEDULED；定时扫描只处理 SCHEDULED，撤回后的 WITHDRAWN 不会被误发布
         int rows = announcementMapper.update(null, new LambdaUpdateWrapper<Announcement>()
                 .eq(Announcement::getId, announcementId)
-                .eq(Announcement::getStatus, ContentConstants.ANN_PUBLISHED)
+                .in(Announcement::getStatus,
+                        ContentConstants.ANN_PUBLISHED, ContentConstants.ANN_SCHEDULED)
                 .set(Announcement::getStatus, ContentConstants.ANN_WITHDRAWN)
-                .set(Announcement::getWithdrawTime, LocalDateTime.now()));
+                .set(Announcement::getWithdrawTime, now));
         if (rows == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "公告不存在或已撤回");
         }
@@ -188,6 +200,127 @@ public class AnnouncementServiceImpl implements AnnouncementService {
             published++;
         }
         return published;
+    }
+
+    // ===================== 管理端 =====================
+
+    @Override
+    public PageResult<AdminAnnouncementRow> adminList(String status, String keyword, int page, int size) {
+        int pageNo = Math.max(1, page);
+        int pageSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        LambdaQueryWrapper<Announcement> wrapper = new LambdaQueryWrapper<Announcement>()
+                .eq(StringUtils.hasText(status), Announcement::getStatus, status)
+                .like(StringUtils.hasText(keyword), Announcement::getTitle, keyword)
+                .orderByDesc(Announcement::getCreateTime);
+        Page<Announcement> result = announcementMapper.selectPage(new Page<>(pageNo, pageSize), wrapper);
+        List<Long> ids = result.getRecords().stream().map(Announcement::getId).toList();
+        Map<Long, long[]> stats = receiverStats(ids);
+        List<AdminAnnouncementRow> rows = result.getRecords().stream().map(announcement -> {
+            boolean needReceipt = Integer.valueOf(1).equals(announcement.getNeedReceipt());
+            long[] stat = stats.getOrDefault(announcement.getId(), new long[]{0L, 0L});
+            long receiverCount = stat[0];
+            long readCount = stat[1];
+            return new AdminAnnouncementRow(
+                    announcement.getId(), announcement.getTitle(), null,
+                    announcement.getScopeType(), parseScopeValue(announcement.getScopeValue()),
+                    needReceipt, announcement.getPublishType(), announcement.getPublishTime(),
+                    announcement.getExpireTime(), announcement.getStatus(), announcement.getPublisherId(),
+                    announcement.getWithdrawTime(), announcement.getCreateTime(),
+                    receiverCount,
+                    needReceipt ? readCount : null,
+                    needReceipt ? receiverCount - readCount : null);
+        }).toList();
+        return PageResult.of(rows, result.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public AdminAnnouncementRow adminDetail(Long announcementId) {
+        Announcement announcement = announcementMapper.selectById(announcementId);
+        if (announcement == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "公告不存在");
+        }
+        Map<Long, long[]> stats = receiverStats(List.of(announcementId));
+        boolean needReceipt = Integer.valueOf(1).equals(announcement.getNeedReceipt());
+        long[] stat = stats.getOrDefault(announcementId, new long[]{0L, 0L});
+        long receiverCount = stat[0];
+        long readCount = stat[1];
+        return new AdminAnnouncementRow(
+                announcement.getId(), announcement.getTitle(), announcement.getContent(),
+                announcement.getScopeType(), parseScopeValue(announcement.getScopeValue()),
+                needReceipt, announcement.getPublishType(), announcement.getPublishTime(),
+                announcement.getExpireTime(), announcement.getStatus(), announcement.getPublisherId(),
+                announcement.getWithdrawTime(), announcement.getCreateTime(),
+                receiverCount,
+                needReceipt ? readCount : null,
+                needReceipt ? receiverCount - readCount : null);
+    }
+
+    @Override
+    public PageResult<AdminAnnouncementReceiverView> adminReceivers(Long announcementId, Boolean read,
+                                                                     int page, int size) {
+        if (announcementMapper.selectById(announcementId) == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "公告不存在");
+        }
+        int pageNo = Math.max(1, page);
+        int pageSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        Page<AnnouncementReceiver> result = announcementReceiverMapper.selectPage(new Page<>(pageNo, pageSize),
+                new LambdaQueryWrapper<AnnouncementReceiver>()
+                        .eq(AnnouncementReceiver::getAnnouncementId, announcementId)
+                        .isNotNull(read != null && read, AnnouncementReceiver::getReadTime)
+                        .isNull(Boolean.FALSE.equals(read), AnnouncementReceiver::getReadTime)
+                        .orderByAsc(AnnouncementReceiver::getMerchantId));
+        List<AdminAnnouncementReceiverView> views = result.getRecords().stream()
+                .map(receiver -> new AdminAnnouncementReceiverView(
+                        receiver.getMerchantId(), null, receiver.getReadTime(),
+                        receiver.getReadTime() != null))
+                .toList();
+        return PageResult.of(views, result.getTotal(), pageNo, pageSize);
+    }
+
+    /**
+     * 统计某页公告的接收数、已读数：一次 group by 聚合，逐条查询会导致 N+1。
+     */
+    private Map<Long, long[]> receiverStats(List<Long> announcementIds) {
+        Map<Long, long[]> stats = new LinkedHashMap<>();
+        if (announcementIds == null || announcementIds.isEmpty()) {
+            return stats;
+        }
+        List<AnnouncementReceiver> receivers = announcementReceiverMapper.selectList(
+                new LambdaQueryWrapper<AnnouncementReceiver>()
+                        .in(AnnouncementReceiver::getAnnouncementId, announcementIds)
+                        .select(AnnouncementReceiver::getAnnouncementId, AnnouncementReceiver::getReadTime));
+        for (AnnouncementReceiver receiver : receivers) {
+            long[] stat = stats.computeIfAbsent(receiver.getAnnouncementId(), key -> new long[]{0L, 0L});
+            stat[0]++;
+            if (receiver.getReadTime() != null) {
+                stat[1]++;
+            }
+        }
+        return stats;
+    }
+
+    private void validatePublishRequest(AnnouncementPublishRequest request, LocalDateTime now) {
+        String publishType = StringUtils.hasText(request.publishType())
+                ? request.publishType().trim().toUpperCase() : ContentConstants.PUBLISH_NOW;
+        if (!ContentConstants.PUBLISH_NOW.equals(publishType)
+                && !ContentConstants.PUBLISH_SCHEDULED.equals(publishType)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "发布时间类型只能是 NOW 或 SCHEDULED");
+        }
+        if (ContentConstants.PUBLISH_SCHEDULED.equals(publishType)) {
+            if (request.publishTime() == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "定时发布必须填写发布时间");
+            }
+            if (!request.publishTime().isAfter(now)) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "定时发布时间必须晚于当前时间");
+            }
+        }
+        if (request.expireTime() != null) {
+            LocalDateTime base = ContentConstants.PUBLISH_SCHEDULED.equals(publishType)
+                    ? request.publishTime() : now;
+            if (request.expireTime().isAfter(base) == false) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "过期时间必须晚于发布时间");
+            }
+        }
     }
 
     // ===================== 内部方法 =====================

@@ -40,6 +40,16 @@ public interface OrderService {
     OrderDetailView merchantDetail(Long merchantId, Long orderId);
 
     /**
+     * 管理端按订单 ID 查看详情：只校验订单存在，不做用户/商家归属过滤（仅供管理端投诉处理等场景）。
+     */
+    OrderDetailView adminDetail(Long orderId);
+
+    /**
+     * 批量统计账号的订单数（用户管理列表/详情展示用）。
+     */
+    java.util.Map<Long, Long> countByAccountIds(java.util.Collection<Long> accountIds);
+
+    /**
      * 商家订单列表；{@code accountId} 非空时返回该用户在该商家的进行中订单（4.6.6 同人展开）。
      */
     PageResult<OrderCardView> merchantList(Long merchantId, String status, Long accountId, int page, int size);

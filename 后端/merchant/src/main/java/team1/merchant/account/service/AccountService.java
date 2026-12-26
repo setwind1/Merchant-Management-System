@@ -66,6 +66,11 @@ public interface AccountService {
     PageResult<AdminUserView> adminList(String keyword, String status, int page, int size);
 
     /**
+     * 按同样的筛选条件取导出用列表（最多 10000 条）。
+     */
+    java.util.List<AdminUserView> adminExportList(String keyword, String status);
+
+    /**
      * 封禁账号：同时写入账号级阻断标记，使已签发令牌立即失效（5.7.2）。
      */
     void ban(Long accountId, String reason);
@@ -86,4 +91,9 @@ public interface AccountService {
      * 查看完整手机号（敏感操作，调用方必须写审计）。
      */
     String decryptPhone(Long accountId);
+
+    /**
+     * 批量按账号 ID 取账号（不分页，仅供管理端用户导出使用）。
+     */
+    java.util.List<Account> listByIds(java.util.Collection<Long> accountIds);
 }

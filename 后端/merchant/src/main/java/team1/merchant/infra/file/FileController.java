@@ -38,12 +38,15 @@ public class FileController {
 
     private final FileStorageService fileStorageService;
 
-    @Operation(summary = "上传文件", description = "bizType=PRODUCT_IMAGE/AVATAR/QUALIFICATION/COMPLAINT/RECTIFICATION/TASK")
+    @Operation(summary = "上传文件", description = "bizType=PRODUCT_IMAGE/AVATAR/ANNOUNCEMENT_IMAGE/QUALIFICATION/COMPLAINT/RECTIFICATION/TASK/INSPECTION")
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Result<StoredFile> upload(@RequestParam("file") MultipartFile file,
                                      @RequestParam("bizType") String bizType,
                                      @RequestParam(required = false) Boolean publicFile) {
         FileBizType type = FileBizType.parse(bizType);
+        if (Boolean.TRUE.equals(publicFile) && !type.isPublicByDefault()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "该业务类型的文件只能为私有文件");
+        }
         return Result.ok(fileStorageService.store(file, type, publicFile));
     }
 

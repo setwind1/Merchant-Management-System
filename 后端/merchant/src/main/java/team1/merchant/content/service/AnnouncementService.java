@@ -1,6 +1,8 @@
 package team1.merchant.content.service;
 
 import team1.merchant.common.api.PageResult;
+import team1.merchant.content.dto.AdminAnnouncementReceiverView;
+import team1.merchant.content.dto.AdminAnnouncementRow;
 import team1.merchant.content.dto.AnnouncementCardView;
 import team1.merchant.content.dto.AnnouncementDetailView;
 import team1.merchant.content.dto.AnnouncementPublishRequest;
@@ -34,4 +36,22 @@ public interface AnnouncementService {
      * 定时发布扫描，返回发布条数（每分钟）。
      */
     int publishScheduled();
+
+    // ===================== 管理端 =====================
+
+    /**
+     * 管理端公告列表：按状态、标题关键词筛选。
+     */
+    PageResult<AdminAnnouncementRow> adminList(String status, String keyword, int page, int size);
+
+    /**
+     * 管理端公告详情（含正文）。
+     */
+    AdminAnnouncementRow adminDetail(Long announcementId);
+
+    /**
+     * 管理端公告接收明细（已读/未读名单），read 为空表示全部。
+     */
+    PageResult<AdminAnnouncementReceiverView> adminReceivers(Long announcementId, Boolean read,
+                                                              int page, int size);
 }

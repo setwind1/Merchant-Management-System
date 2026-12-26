@@ -14,9 +14,11 @@ import team1.merchant.common.error.ErrorCode;
 import team1.merchant.common.exception.BizException;
 import team1.merchant.common.security.Role;
 import team1.merchant.common.util.JsonUtils;
+import team1.merchant.content.dto.AdminTaskRow;
 import team1.merchant.content.dto.TaskCardView;
 import team1.merchant.content.dto.TaskDetailView;
 import team1.merchant.content.dto.TaskPublishRequest;
+import team1.merchant.content.dto.TaskReceiverDetailView;
 import team1.merchant.content.dto.TaskReceiverView;
 import team1.merchant.content.dto.TaskSubmitRequest;
 import team1.merchant.content.entity.Task;
@@ -59,6 +61,7 @@ public class TaskServiceImpl implements TaskService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long publish(Long publisherId, TaskPublishRequest request) {
+        validatePublishRequest(request);
         List<Long> merchantIds = resolveScope(request.scopeType(), request.scopeValue());
 
         Task task = new Task();
@@ -170,6 +173,11 @@ public class TaskServiceImpl implements TaskService {
         if (task.getDeadline() != null && task.getDeadline().isBefore(LocalDateTime.now())) {
             throw new BizException(ErrorCode.TASK_DEADLINE_PASSED);
         }
+        // 商家提交状态限制：WAIT_SUBMIT / REJECTED 可提交；SUBMITTED 审核中不可覆盖；APPROVED 已通过不可再提交
+        if (!ContentConstants.RECEIVER_WAIT.equals(receiver.getStatus())
+                && !ContentConstants.RECEIVER_REJECTED.equals(receiver.getStatus())) {
+            throw new BizException(ErrorCode.TASK_SUBMIT_NOT_ALLOWED);
+        }
         if (!StringUtils.hasText(request.content())
                 && (request.fileIds() == null || request.fileIds().isEmpty())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "请填写文字材料或上传文件");
@@ -187,48 +195,69 @@ public class TaskServiceImpl implements TaskService {
         submission.setSubmitTime(LocalDateTime.now());
         taskSubmissionMapper.insert(submission);
 
-        taskReceiverMapper.update(null, new LambdaUpdateWrapper<TaskReceiver>()
+        // 条件更新：只有仍处于 WAIT_SUBMIT / REJECTED 时才能提交，避免并发绕过状态限制
+        int rows = taskReceiverMapper.update(null, new LambdaUpdateWrapper<TaskReceiver>()
                 .eq(TaskReceiver::getId, receiver.getId())
+                .in(TaskReceiver::getStatus,
+                        ContentConstants.RECEIVER_WAIT, ContentConstants.RECEIVER_REJECTED)
                 .set(TaskReceiver::getStatus, ContentConstants.RECEIVER_SUBMITTED)
                 .set(TaskReceiver::getSubmitCount, submitNo)
                 .set(TaskReceiver::getLastSubmitTime, LocalDateTime.now())
                 .setSql("version = version + 1"));
+        if (rows == 0) {
+            throw new BizException(ErrorCode.TASK_SUBMIT_NOT_ALLOWED);
+        }
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void review(Long adminId, Long taskId, Long receiverId, boolean pass, String opinion) {
+        Task task = requireTask(taskId);
+        if (!ContentConstants.TASK_PUBLISHED.equals(task.getStatus())
+                && !ContentConstants.TASK_CLOSED.equals(task.getStatus())) {
+            throw new BizException(ErrorCode.TASK_REVIEW_NOT_ALLOWED);
+        }
         TaskReceiver receiver = taskReceiverMapper.selectById(receiverId);
         if (receiver == null || !receiver.getTaskId().equals(taskId)) {
             throw new BizException(ErrorCode.NOT_FOUND, "任务接收记录不存在");
         }
-        TaskSubmission latest = taskSubmissionMapper.selectOne(
-                new LambdaQueryWrapper<TaskSubmission>()
-                        .eq(TaskSubmission::getReceiverId, receiverId)
-                        .orderByDesc(TaskSubmission::getSubmitTime)
-                        .last("limit 1"));
+        if (!ContentConstants.RECEIVER_SUBMITTED.equals(receiver.getStatus())) {
+            throw new BizException(ErrorCode.TASK_REVIEW_NOT_ALLOWED);
+        }
+        TaskSubmission latest = latestSubmission(receiverId);
         if (latest == null) {
             throw new BizException(ErrorCode.RECTIFICATION_NOT_SUBMITTED, "商家尚未提交");
+        }
+        if (latest.getReviewResult() != null) {
+            throw new BizException(ErrorCode.TASK_REVIEW_NOT_ALLOWED, "该提交已审核，不能重复审核");
         }
         if (!pass && !StringUtils.hasText(opinion)) {
             throw new BizException(ErrorCode.PARAM_INVALID, "驳回必须填写意见");
         }
         LocalDateTime now = LocalDateTime.now();
-        taskSubmissionMapper.update(null, new LambdaUpdateWrapper<TaskSubmission>()
+        int submissionRows = taskSubmissionMapper.update(null, new LambdaUpdateWrapper<TaskSubmission>()
                 .eq(TaskSubmission::getId, latest.getId())
+                .isNull(TaskSubmission::getReviewResult)
                 .set(TaskSubmission::getReviewResult,
                         pass ? ContentConstants.REVIEW_PASS : ContentConstants.REVIEW_REJECT)
                 .set(TaskSubmission::getReviewerId, adminId)
                 .set(TaskSubmission::getReviewOpinion, opinion)
                 .set(TaskSubmission::getReviewTime, now));
+        if (submissionRows == 0) {
+            throw new BizException(ErrorCode.TASK_REVIEW_NOT_ALLOWED, "该提交已审核或状态已变化，请刷新");
+        }
 
-        taskReceiverMapper.update(null, new LambdaUpdateWrapper<TaskReceiver>()
+        int receiverRows = taskReceiverMapper.update(null, new LambdaUpdateWrapper<TaskReceiver>()
                 .eq(TaskReceiver::getId, receiverId)
+                .eq(TaskReceiver::getStatus, ContentConstants.RECEIVER_SUBMITTED)
                 .set(TaskReceiver::getStatus,
                         pass ? ContentConstants.RECEIVER_APPROVED : ContentConstants.RECEIVER_REJECTED)
                 .set(TaskReceiver::getReviewerId, adminId)
                 .set(TaskReceiver::getReviewTime, now)
                 .setSql("version = version + 1"));
+        if (receiverRows == 0) {
+            throw new BizException(ErrorCode.TASK_REVIEW_NOT_ALLOWED, "接收记录状态已变化，请刷新");
+        }
     }
 
     @Override
@@ -274,18 +303,97 @@ public class TaskServiceImpl implements TaskService {
                 new LambdaQueryWrapper<TaskReceiver>()
                         .eq(TaskReceiver::getTaskId, taskId)
                         .orderByAsc(TaskReceiver::getMerchantId));
+        List<Long> receiverIds = result.getRecords().stream().map(TaskReceiver::getId).toList();
+        Map<Long, TaskReceiverView.SubmissionView> latestByReceiver = latestSubmissions(receiverIds);
         List<TaskReceiverView> views = result.getRecords().stream()
                 .map(receiver -> new TaskReceiverView(
                         receiver.getId(),
                         receiver.getMerchantId(),
+                        null,
                         receiver.getStatus(),
                         receiver.getSubmitCount() == null ? 0 : receiver.getSubmitCount(),
                         receiver.getLastSubmitTime(),
                         Integer.valueOf(1).equals(receiver.getOverdue()),
                         receiver.getReviewerId(),
-                        receiver.getReviewTime()))
+                        receiver.getReviewTime(),
+                        latestByReceiver.get(receiver.getId())))
                 .toList();
         return PageResult.of(views, result.getTotal(), pageNo, pageSize);
+    }
+
+    // ===================== 管理端 =====================
+
+    @Override
+    public PageResult<AdminTaskRow> adminList(String status, int page, int size) {
+        int pageNo = Math.max(1, page);
+        int pageSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        Page<Task> result = taskMapper.selectPage(new Page<>(pageNo, pageSize),
+                new LambdaQueryWrapper<Task>()
+                        .eq(StringUtils.hasText(status), Task::getStatus, status)
+                        .orderByDesc(Task::getCreateTime));
+        List<Task> tasks = result.getRecords();
+        Map<Long, long[]> statsByTask = receiverStatsForTasks(
+                tasks.stream().map(Task::getId).toList());
+        List<AdminTaskRow> rows = tasks.stream()
+                .map(task -> toAdminRow(task,
+                        statsByTask.getOrDefault(task.getId(), new long[]{0, 0, 0, 0, 0, 0, 0})))
+                .toList();
+        return PageResult.of(rows, result.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public AdminTaskRow adminDetail(Long taskId) {
+        Task task = requireTask(taskId);
+        return toAdminRow(task, receiverStatsForTasks(List.of(taskId))
+                .getOrDefault(taskId, new long[]{0, 0, 0, 0, 0, 0, 0}));
+    }
+
+    @Override
+    public TaskReceiverDetailView receiverDetail(Long taskId, Long receiverId) {
+        Task task = requireTask(taskId);
+        TaskReceiver receiver = taskReceiverMapper.selectById(receiverId);
+        if (receiver == null || !receiver.getTaskId().equals(taskId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "任务接收记录不存在");
+        }
+        List<TaskReceiverView.SubmissionView> submissions = taskSubmissionMapper.selectList(
+                        new LambdaQueryWrapper<TaskSubmission>()
+                                .eq(TaskSubmission::getReceiverId, receiverId)
+                                .orderByAsc(TaskSubmission::getSubmitTime)
+                                .orderByAsc(TaskSubmission::getSubmitNo)
+                                .orderByAsc(TaskSubmission::getId))
+                .stream().map(this::toSubmissionView).toList();
+        return new TaskReceiverDetailView(
+                task.getId(), task.getTitle(), task.getRequirement(), task.getMaterialType(),
+                task.getDeadline(), task.getStatus(),
+                receiver.getId(), receiver.getMerchantId(), null,
+                receiver.getStatus(), receiver.getSubmitCount() == null ? 0 : receiver.getSubmitCount(),
+                receiver.getLastSubmitTime(), Integer.valueOf(1).equals(receiver.getOverdue()),
+                receiver.getReviewerId(), receiver.getReviewTime(),
+                submissions);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int remind(Long taskId) {
+        Task task = requireTask(taskId);
+        if (ContentConstants.TASK_CLOSED.equals(task.getStatus())) {
+            throw new BizException(ErrorCode.TASK_CLOSED);
+        }
+        // 只催办 WAIT_SUBMIT（含已逾期未提交）；已提交/已通过/已驳回不再催办
+        List<TaskReceiver> pending = taskReceiverMapper.selectList(new LambdaQueryWrapper<TaskReceiver>()
+                .eq(TaskReceiver::getTaskId, taskId)
+                .eq(TaskReceiver::getStatus, ContentConstants.RECEIVER_WAIT));
+        int sent = 0;
+        for (TaskReceiver receiver : pending) {
+            MerchantProfile profile = shopProfileService.requireByMerchantId(receiver.getMerchantId());
+            notifyService.writeInApp(profile.getAccountId(), Role.MERCHANT,
+                    NotifyConstants.MSG_TASK, "任务催办：" + task.getTitle(),
+                    "请尽快提交任务材料，截止时间 " + task.getDeadline(),
+                    NotifyConstants.BIZ_TASK, taskId);
+            sent++;
+        }
+        log.info("任务催办 taskId={} 发送条数={}", taskId, sent);
+        return sent;
     }
 
     @Override
@@ -299,6 +407,133 @@ public class TaskServiceImpl implements TaskService {
     }
 
     // ===================== 内部方法 =====================
+
+    /**
+     * 统一的最新提交排序：submit_time DESC, submit_no DESC, id DESC。
+     * 管理端审核、接收列表、接收详情都必须与这里保持同一口径。
+     */
+    private TaskSubmission latestSubmission(Long receiverId) {
+        return taskSubmissionMapper.selectOne(new LambdaQueryWrapper<TaskSubmission>()
+                .eq(TaskSubmission::getReceiverId, receiverId)
+                .orderByDesc(TaskSubmission::getSubmitTime)
+                .orderByDesc(TaskSubmission::getSubmitNo)
+                .orderByDesc(TaskSubmission::getId)
+                .last("limit 1"));
+    }
+
+    /**
+     * 按当前页接收记录批量取最新提交，避免 N+1。
+     */
+    private Map<Long, TaskReceiverView.SubmissionView> latestSubmissions(List<Long> receiverIds) {
+        Map<Long, TaskReceiverView.SubmissionView> latest = new LinkedHashMap<>();
+        if (receiverIds == null || receiverIds.isEmpty()) {
+            return latest;
+        }
+        List<TaskSubmission> submissions = taskSubmissionMapper.selectList(
+                new LambdaQueryWrapper<TaskSubmission>()
+                        .in(TaskSubmission::getReceiverId, receiverIds)
+                        .orderByDesc(TaskSubmission::getSubmitTime)
+                        .orderByDesc(TaskSubmission::getSubmitNo)
+                        .orderByDesc(TaskSubmission::getId));
+        for (TaskSubmission submission : submissions) {
+            latest.putIfAbsent(submission.getReceiverId(), toSubmissionView(submission));
+        }
+        return latest;
+    }
+
+    private TaskReceiverView.SubmissionView toSubmissionView(TaskSubmission submission) {
+        return new TaskReceiverView.SubmissionView(
+                submission.getSubmitNo() == null ? 0 : submission.getSubmitNo(),
+                submission.getContent(),
+                parseFileIds(submission.getFileIds()),
+                submission.getSubmitTime(),
+                submission.getReviewResult(),
+                submission.getReviewOpinion(),
+                submission.getReviewTime());
+    }
+
+    /**
+     * 按任务批量统计接收状态（一次查询），避免列表逐任务 N+1。
+     * wait 含逾期，pendingOverdue 是其中已逾期的部分。
+     */
+    private Map<Long, long[]> receiverStatsForTasks(List<Long> taskIds) {
+        Map<Long, long[]> stats = new LinkedHashMap<>();
+        if (taskIds == null || taskIds.isEmpty()) {
+            return stats;
+        }
+        List<TaskReceiver> receivers = taskReceiverMapper.selectList(new LambdaQueryWrapper<TaskReceiver>()
+                .in(TaskReceiver::getTaskId, taskIds)
+                .select(TaskReceiver::getId, TaskReceiver::getTaskId, TaskReceiver::getStatus,
+                        TaskReceiver::getOverdue));
+        for (TaskReceiver receiver : receivers) {
+            long[] stat = stats.computeIfAbsent(receiver.getTaskId(), key -> new long[7]);
+            stat[0]++;
+            String status = receiver.getStatus();
+            boolean overdue = Integer.valueOf(1).equals(receiver.getOverdue());
+            if (ContentConstants.RECEIVER_WAIT.equals(status)) {
+                stat[1]++;
+                if (overdue) {
+                    stat[3]++;
+                } else {
+                    stat[2]++;
+                }
+            } else if (ContentConstants.RECEIVER_SUBMITTED.equals(status)) {
+                stat[4]++;
+            } else if (ContentConstants.RECEIVER_APPROVED.equals(status)) {
+                stat[5]++;
+            } else if (ContentConstants.RECEIVER_REJECTED.equals(status)) {
+                stat[6]++;
+            }
+        }
+        return stats;
+    }
+
+    private AdminTaskRow toAdminRow(Task task, long[] stats) {
+        return new AdminTaskRow(
+                task.getId(), task.getTitle(), task.getRequirement(), task.getMaterialType(),
+                task.getScopeType(), parseScopeValue(task.getScopeValue()), task.getDeadline(),
+                task.getStatus(), task.getPublishTime(), task.getPublisherId(), task.getCreateTime(),
+                stats[0], stats[1], stats[2], stats[3], stats[4], stats[5], stats[6]);
+    }
+
+    private List<String> parseScopeValue(String json) {
+        if (!StringUtils.hasText(json)) {
+            return List.of();
+        }
+        try {
+            return JsonUtils.mapper().readValue(json, new TypeReference<List<String>>() {
+            });
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private void validatePublishRequest(TaskPublishRequest request) {
+        if (request.deadline() == null || !request.deadline().isAfter(LocalDateTime.now())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "截止时间必须晚于当前时间");
+        }
+        if (!StringUtils.hasText(request.materialType())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "材料类型不能为空");
+        }
+        String[] parts = request.materialType().split(",");
+        boolean any = false;
+        for (String part : parts) {
+            String value = part.trim().toUpperCase();
+            if (value.isEmpty()) {
+                continue;
+            }
+            if (!ContentConstants.MATERIAL_TEXT.equals(value)
+                    && !ContentConstants.MATERIAL_IMAGE.equals(value)
+                    && !ContentConstants.MATERIAL_FILE.equals(value)) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "材料类型只能是 TEXT / IMAGE / FILE: " + part.trim());
+            }
+            any = true;
+        }
+        if (!any) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "材料类型至少选择一项");
+        }
+    }
 
     private Task requireTask(Long taskId) {
         Task task = taskMapper.selectById(taskId);

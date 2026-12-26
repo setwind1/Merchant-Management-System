@@ -9,13 +9,21 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import team1.merchant.common.error.ErrorCode;
 import team1.merchant.common.exception.BizException;
+import team1.merchant.common.security.Role;
+import team1.merchant.notify.enums.NotifyConstants;
+import team1.merchant.notify.service.NotifyService;
+import team1.merchant.shop.dto.AdminMerchantDetailResponse;
 import team1.merchant.shop.dto.ShopProfileResponse;
 import team1.merchant.shop.dto.UpdateShopProfileRequest;
 import team1.merchant.shop.entity.MerchantChangeLog;
+import team1.merchant.shop.entity.MerchantLocationLog;
 import team1.merchant.shop.entity.MerchantProfile;
+import team1.merchant.shop.entity.MerchantQualification;
 import team1.merchant.shop.enums.MerchantStatus;
 import team1.merchant.shop.mapper.MerchantChangeLogMapper;
+import team1.merchant.shop.mapper.MerchantLocationLogMapper;
 import team1.merchant.shop.mapper.MerchantProfileMapper;
+import team1.merchant.shop.mapper.MerchantQualificationMapper;
 import team1.merchant.shop.service.BizDateService;
 import team1.merchant.shop.service.ShopBusinessHoursService;
 import team1.merchant.shop.service.ShopProfileService;
@@ -41,6 +49,9 @@ public class ShopProfileServiceImpl implements ShopProfileService {
     private final MerchantChangeLogMapper merchantChangeLogMapper;
     private final ShopBusinessHoursService shopBusinessHoursService;
     private final BizDateService bizDateService;
+    private final MerchantQualificationMapper merchantQualificationMapper;
+    private final MerchantLocationLogMapper merchantLocationLogMapper;
+    private final NotifyService notifyService;
 
     @Override
     public MerchantProfile getByAccountId(Long accountId) {
@@ -221,6 +232,10 @@ public class ShopProfileServiceImpl implements ShopProfileService {
             throw new BizException(ErrorCode.MERCHANT_STATUS_CHANGED);
         }
         log.info("商家被停用 merchantId={} reason={}", merchantId, reason);
+        // 规格 5.3：停用需通知商家；与状态变更同事务写入站内消息
+        notifyService.writeInApp(profile.getAccountId(), Role.MERCHANT,
+                NotifyConstants.MSG_ACCOUNT_STATUS, "商家已被停用", "停用原因：" + reason,
+                NotifyConstants.BIZ_MERCHANT, merchantId);
         return toResponse(requireByMerchantId(merchantId));
     }
 
@@ -303,6 +318,65 @@ public class ShopProfileServiceImpl implements ShopProfileService {
                                 .orderByDesc(MerchantProfile::getCreateTime));
         List<ShopProfileResponse> list = result.getRecords().stream().map(this::toResponse).toList();
         return team1.merchant.common.api.PageResult.of(list, result.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public java.util.Map<Long, String> shopNames(java.util.Collection<Long> merchantIds) {
+        java.util.Map<Long, String> names = new java.util.HashMap<>();
+        if (merchantIds == null || merchantIds.isEmpty()) {
+            return names;
+        }
+        java.util.List<Long> ids = merchantIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return names;
+        }
+        for (MerchantProfile profile : merchantProfileMapper.selectList(new LambdaQueryWrapper<MerchantProfile>()
+                .in(MerchantProfile::getId, ids)
+                .select(MerchantProfile::getId, MerchantProfile::getShopName))) {
+            names.put(profile.getId(), profile.getShopName());
+        }
+        return names;
+    }
+
+    @Override
+    public AdminMerchantDetailResponse adminDetail(Long merchantId) {
+        MerchantProfile profile = requireByMerchantId(merchantId);
+        List<MerchantQualification> qualifications = merchantQualificationMapper.selectList(
+                new LambdaQueryWrapper<MerchantQualification>()
+                        .eq(MerchantQualification::getMerchantId, merchantId)
+                        .orderByAsc(MerchantQualification::getQualType));
+        List<MerchantChangeLog> changeLogs = merchantChangeLogMapper.selectList(
+                new LambdaQueryWrapper<MerchantChangeLog>()
+                        .eq(MerchantChangeLog::getMerchantId, merchantId)
+                        .orderByDesc(MerchantChangeLog::getChangeTime));
+        List<MerchantLocationLog> locationLogs = merchantLocationLogMapper.selectList(
+                new LambdaQueryWrapper<MerchantLocationLog>()
+                        .eq(MerchantLocationLog::getMerchantId, merchantId)
+                        .orderByDesc(MerchantLocationLog::getChangeTime));
+        // 审核历史由 admin 层聚合补入；此处先返回空数组，避免 shop 反向依赖 admin 或另一服务调用环路
+        return new AdminMerchantDetailResponse(toResponse(profile), qualifications, List.of(),
+                changeLogs, locationLogs);
+    }
+
+    @Override
+    public java.util.Map<Long, team1.merchant.shop.dto.MerchantBrief> merchantBriefsByAccountIds(
+            java.util.Collection<Long> accountIds) {
+        java.util.Map<Long, team1.merchant.shop.dto.MerchantBrief> briefs = new java.util.HashMap<>();
+        if (accountIds == null || accountIds.isEmpty()) {
+            return briefs;
+        }
+        java.util.List<Long> ids = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return briefs;
+        }
+        for (MerchantProfile profile : merchantProfileMapper.selectList(new LambdaQueryWrapper<MerchantProfile>()
+                .in(MerchantProfile::getAccountId, ids)
+                .select(MerchantProfile::getId, MerchantProfile::getAccountId,
+                        MerchantProfile::getShopName, MerchantProfile::getStatus))) {
+            briefs.put(profile.getAccountId(), new team1.merchant.shop.dto.MerchantBrief(
+                    profile.getId(), profile.getShopName(), profile.getStatus()));
+        }
+        return briefs;
     }
 
     @Override

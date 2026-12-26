@@ -41,6 +41,9 @@ public class Admin {
 
     private Integer deleted;
 
+    /** 令牌版本：改密、停用、重置密码时 +1，使旧令牌全部失效（含当前会话）。 */
+    private Integer tokenVersion;
+
     @Version
     private Integer version;
 
