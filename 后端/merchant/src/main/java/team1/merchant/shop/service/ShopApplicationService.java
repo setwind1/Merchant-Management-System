@@ -1,6 +1,7 @@
 package team1.merchant.shop.service;
 
 import team1.merchant.shop.dto.ApplicationAuditRequest;
+import team1.merchant.shop.dto.ApplicationDetailView;
 import team1.merchant.shop.dto.ApplicationResponse;
 import team1.merchant.shop.dto.ApplicationSubmitRequest;
 import team1.merchant.shop.dto.PendingApplicationView;
@@ -36,7 +37,7 @@ public interface ShopApplicationService {
      *
      * @param adminId 审核人 admin.id
      */
-    ApplicationResponse audit(Long adminId, Long applicationId, ApplicationAuditRequest request);
+    ApplicationDetailView audit(Long adminId, Long applicationId, ApplicationAuditRequest request);
 
     /**
      * 管理端待审核列表（5.2.1）。
@@ -44,7 +45,12 @@ public interface ShopApplicationService {
     PageResult<PendingApplicationView> pending(int page, int size);
 
     /**
-     * 管理端查看某个申请版本与逐项结果（5.2.2）。
+     * 管理端查看某个申请版本：按该版本的 snapshot 展示资料、资质与逐项审核结果（5.2.2）。
      */
-    ApplicationResponse adminDetail(Long applicationId);
+    ApplicationDetailView adminDetail(Long applicationId);
+
+    /**
+     * 管理端查看某商家的历次申请版本（含逐项审核结果），按版本号倒序。
+     */
+    List<ApplicationDetailView> adminHistory(Long merchantId);
 }

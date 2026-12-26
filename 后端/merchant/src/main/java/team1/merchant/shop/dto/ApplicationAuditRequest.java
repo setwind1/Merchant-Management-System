@@ -11,7 +11,11 @@ import java.util.List;
 /**
  * 逐项审核请求（5.2.2、BR-30）。
  *
- * <p>管理端接口在 admin 模块（第 4 步），本 DTO 供 shop 的审核服务使用。</p>
+ * <p>以资料项配置为准：{@code itemId} 必填，后端据此派生 itemGroup / itemCode / itemName / sortNo。
+ * 为兼容旧前端，itemGroup / itemCode / itemName 仍可传但会被忽略。</p>
+ *
+ * <p>驳回时 overallOpinion 必须留空，由后端自动汇总所有不通过项的意见（规格 5.2.2）；
+ * 全部通过时 overallOpinion 可选，作为审核通过备注保存。</p>
  */
 public record ApplicationAuditRequest(
 
@@ -25,29 +29,24 @@ public record ApplicationAuditRequest(
     /**
      * 单个资料项的结论。
      *
-     * @param itemGroup SUBJECT / BUSINESS / QUALIFICATION / LOCATION
-     * @param itemCode  资料项编码
-     * @param itemName  资料项名称
-     * @param result    PASS / REJECT
-     * @param opinion   REJECT 时必填，直接展示给商家
-     * @param sortNo    展示顺序
+     * @param itemId  资料项定义 ID（application_item.id），必填
+     * @param result  PASS / REJECT
+     * @param opinion REJECT 时必填，直接展示给商家
      */
     public record AuditItem(
-            @NotBlank(message = "资料组不能为空")
-            String itemGroup,
+            @NotNull(message = "资料项 ID 不能为空")
+            Long itemId,
 
-            @NotBlank(message = "资料项编码不能为空")
-            String itemCode,
-
-            @NotBlank(message = "资料项名称不能为空")
-            String itemName,
-
-            @NotNull(message = "审核结论不能为空")
+            @NotBlank(message = "审核结论不能为空")
             String result,
 
             @Size(max = 500, message = "审核意见过长")
             String opinion,
 
+            // 以下为兼容旧客户端保留，后端不信任、不使用
+            String itemGroup,
+            String itemCode,
+            String itemName,
             Integer sortNo
     ) {
     }

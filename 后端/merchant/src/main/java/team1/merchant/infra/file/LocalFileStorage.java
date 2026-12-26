@@ -78,6 +78,11 @@ public class LocalFileStorage implements FileStorageService {
         if (bizType == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "缺少文件业务类型");
         }
+        // 私有业务类型禁止通过 publicFile=true 覆盖成公开文件：资质/投诉/整改/任务/巡检材料一旦公开，
+        // 知道 URL 即可下载。公开/私有只由业务类型的默认属性决定，显式传 false 也不改变私有默认值。
+        if (Boolean.TRUE.equals(publicFile) && !bizType.isPublicByDefault()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "该业务类型的文件只能为私有文件");
+        }
         boolean isPublic = publicFile != null ? publicFile : bizType.isPublicByDefault();
 
         String originalName = normalizeFileName(file.getOriginalFilename());

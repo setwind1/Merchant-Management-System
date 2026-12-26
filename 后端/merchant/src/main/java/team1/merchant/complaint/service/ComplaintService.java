@@ -1,12 +1,16 @@
 package team1.merchant.complaint.service;
 
 import team1.merchant.common.api.PageResult;
+import team1.merchant.complaint.dto.AdminComplaintRow;
+import team1.merchant.complaint.dto.AdminComplaintStats;
 import team1.merchant.complaint.dto.ComplaintCardView;
 import team1.merchant.complaint.dto.ComplaintDetailView;
 import team1.merchant.complaint.dto.ComplaintHandleRequest;
 import team1.merchant.complaint.dto.ComplaintSubmitRequest;
 
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.Map;
 
 /**
  * 投诉服务（3.8、2.3.4、5.6）。
@@ -46,6 +50,28 @@ public interface ComplaintService {
 
     PageResult<ComplaintCardView> adminList(String status, String type, Long merchantId,
                                             LocalDate start, LocalDate end, int page, int size);
+
+    /**
+     * 管理端投诉列表（带 accountId）：sort=urgent 时按“已超时 → 6 小时内即将到期 → 其余”排序，
+     * 仅 WAIT_ACCEPT（受理时限）/ PROCESSING（处理时限）参与紧急排序。
+     */
+    PageResult<AdminComplaintRow> adminRows(String status, String type, Long merchantId,
+                                            LocalDate start, LocalDate end, String sort, int page, int size);
+
+    /**
+     * 管理端投诉计数：待受理、处理中、待确认、已关闭、受理超时、处理超时、6 小时内即将到期。
+     */
+    AdminComplaintStats adminStats(String type, Long merchantId, LocalDate start, LocalDate end);
+
+    /**
+     * 管理端投诉所属账号（用于聚合用户昵称）。
+     */
+    Long adminAccountId(Long complaintId);
+
+    /**
+     * 某账号的投诉数（批量，用户管理列表/详情使用）。
+     */
+    Map<Long, Long> countByAccountIds(Collection<Long> accountIds);
 
     ComplaintDetailView adminDetail(Long complaintId);
 

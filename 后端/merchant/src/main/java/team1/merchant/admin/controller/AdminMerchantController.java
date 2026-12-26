@@ -19,13 +19,15 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import team1.merchant.admin.enums.AdminModule;
 import team1.merchant.admin.security.RequireModule;
+import team1.merchant.admin.service.AdminNameService;
 import team1.merchant.common.api.PageResult;
 import team1.merchant.common.api.Result;
 import team1.merchant.common.audit.AuditLog;
 import team1.merchant.common.audit.AuditLogContext;
 import team1.merchant.common.security.CurrentUser;
+import team1.merchant.shop.dto.AdminMerchantDetailResponse;
 import team1.merchant.shop.dto.ApplicationAuditRequest;
-import team1.merchant.shop.dto.ApplicationResponse;
+import team1.merchant.shop.dto.ApplicationDetailView;
 import team1.merchant.shop.dto.PendingApplicationView;
 import team1.merchant.shop.dto.ShopProfileResponse;
 import team1.merchant.shop.dto.UpdateLocationRequest;
@@ -34,6 +36,8 @@ import team1.merchant.shop.service.ShopLocationService;
 import team1.merchant.shop.service.ShopProfileService;
 
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Set;
 
 /**
  * 管理端商家审核与档案接口（5.2、5.3）。
@@ -47,6 +51,7 @@ public class AdminMerchantController {
     private final ShopApplicationService shopApplicationService;
     private final ShopProfileService shopProfileService;
     private final ShopLocationService shopLocationService;
+    private final AdminNameService adminNameService;
 
     @Operation(summary = "待审核列表", description = "按提交时间升序，等待超过 48 小时标红")
     @GetMapping("/pending")
@@ -57,21 +62,38 @@ public class AdminMerchantController {
         return Result.ok(shopApplicationService.pending(page, size));
     }
 
-    @Operation(summary = "查看申请详情", description = "含逐项资料与历史审核意见")
+    @Operation(summary = "查看申请详情",
+            description = "按该申请版本的快照返回本次提交资料、资质、待审核项定义与逐项结果；不读当前档案")
     @GetMapping("/applications/{id}")
     @RequireModule(AdminModule.MERCHANT_AUDIT)
-    public Result<ApplicationResponse> application(@PathVariable Long id) {
-        return Result.ok(shopApplicationService.adminDetail(id));
+    public Result<ApplicationDetailView> application(@PathVariable Long id) {
+        return Result.ok(enrichAuditorName(shopApplicationService.adminDetail(id)));
     }
 
-    @Operation(summary = "逐项审核", description = "全部通过转休息中；任一项不通过即驳回，不通过项必须填意见")
+    @Operation(summary = "申请历史版本", description = "该商家历次提交的本版资料、资质与逐项审核结果，按版本倒序")
+    @GetMapping("/{merchantId}/applications")
+    @RequireModule(AdminModule.MERCHANT_AUDIT)
+    public Result<List<ApplicationDetailView>> applicationHistory(@PathVariable Long merchantId) {
+        return Result.ok(enrichAuditorNames(shopApplicationService.adminHistory(merchantId)));
+    }
+
+    @Operation(summary = "逐项审核",
+            description = "以资料项配置为准校验 itemId；全部通过转休息中；任一项不通过即驳回，不通过项必须填意见，驳回时总体意见留空")
     @PostMapping("/applications/{id}/audit")
     @RequireModule(AdminModule.MERCHANT_AUDIT)
     @AuditLog(module = "MERCHANT_AUDIT", action = "AUDIT", objectType = "MERCHANT",
             objectIdParam = "id")
-    public Result<ApplicationResponse> audit(@PathVariable Long id,
-                                             @Valid @RequestBody ApplicationAuditRequest request) {
-        return Result.ok(shopApplicationService.audit(CurrentUser.adminId(), id, request));
+    public Result<ApplicationDetailView> audit(@PathVariable Long id,
+                                               @Valid @RequestBody ApplicationAuditRequest request) {
+        return Result.ok(enrichAuditorName(shopApplicationService.audit(CurrentUser.adminId(), id, request)));
+    }
+
+    private ApplicationDetailView enrichAuditorName(ApplicationDetailView app) {
+        if (app.auditorId() == null) {
+            return app;
+        }
+        java.util.Map<Long, String> names = adminNameService.adminNames(Set.of(app.auditorId()));
+        return ApplicationDetailView.of(app, names.get(app.auditorId()));
     }
 
     @Operation(summary = "商家列表", description = "按名称搜索、按状态筛选")
@@ -85,11 +107,23 @@ public class AdminMerchantController {
         return Result.ok(shopProfileService.adminList(keyword, status, page, size));
     }
 
-    @Operation(summary = "商家档案详情")
+    @Operation(summary = "商家档案详情",
+            description = "档案 + 资质（含有效期）+ 历次审核版本 + 信息变更记录 + 定位变更记录；投诉/巡检记录走各自管理端列表按商家筛选")
     @GetMapping("/{id}")
     @RequireModule(AdminModule.MERCHANT_PROFILE)
-    public Result<ShopProfileResponse> detail(@PathVariable Long id) {
-        return Result.ok(shopProfileService.getProfile(id));
+    public Result<AdminMerchantDetailResponse> detail(@PathVariable Long id) {
+        AdminMerchantDetailResponse base = shopProfileService.adminDetail(id);
+        List<ApplicationDetailView> applications = shopApplicationService.adminHistory(id);
+        List<ApplicationDetailView> enriched = enrichAuditorNames(applications);
+        return Result.ok(new AdminMerchantDetailResponse(base.profile(), base.qualifications(),
+                enriched, base.changeLogs(), base.locationLogs()));
+    }
+
+    private List<ApplicationDetailView> enrichAuditorNames(List<ApplicationDetailView> applications) {
+        java.util.Map<Long, String> names = adminNameService.adminNames(applications.stream()
+                .map(ApplicationDetailView::auditorId).collect(java.util.stream.Collectors.toSet()));
+        return applications.stream().map(app -> ApplicationDetailView.of(app, names.get(app.auditorId())))
+                .toList();
     }
 
     @Operation(summary = "停用商家", description = "必须填写原因；恢复后状态为休息中")

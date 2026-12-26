@@ -30,6 +30,7 @@ public enum ErrorCode {
     PHONE_NOT_BOUND(20005, "请先绑定手机号"),
     WX_LOGIN_FAILED(20006, "微信登录失败，请稍后重试"),
     ROLE_NOT_AVAILABLE(20007, "该身份不可用"),
+    ACCOUNT_STATUS_ILLEGAL(20008, "账号当前状态不允许该操作"),
 
     // ===================== 30xxx 商家 =====================
     MERCHANT_NOT_FOUND(30001, "商家不存在"),
@@ -70,6 +71,10 @@ public enum ErrorCode {
     TASK_DEADLINE_PASSED(60002, "已过截止时间"),
     INSPECTION_PLAN_EXISTS(60003, "该商家当日已有巡检计划"),
     RECTIFICATION_NOT_SUBMITTED(60004, "整改材料尚未提交"),
+    TASK_REVIEW_NOT_ALLOWED(60005, "当前提交不可审核"),
+    INSPECTION_PLAN_NOT_EXECUTABLE(60006, "当前巡检计划状态不允许提交巡检记录"),
+    INSPECTION_RECORD_EXISTS(60007, "该巡检计划已有巡检记录"),
+    TASK_SUBMIT_NOT_ALLOWED(60008, "任务接收记录当前状态不允许提交"),
 
     // ===================== 70xxx 管理端 =====================
     MODULE_PERMISSION_DENIED(70001, "模块权限不足", 403),
@@ -77,7 +82,10 @@ public enum ErrorCode {
     REASON_REQUIRED(70003, "该操作需要填写操作理由"),
     ADMIN_LOGIN_FAILED(70004, "账号或密码错误"),
     ADMIN_DISABLED(70005, "管理员账号已停用"),
-    CAPTCHA_INVALID(70006, "验证码错误或已过期");
+    CAPTCHA_INVALID(70006, "验证码错误或已过期"),
+    OLD_PASSWORD_INCORRECT(70007, "原密码不正确"),
+    ADMIN_ACCOUNT_OPERATION_ILLEGAL(70008, "当前管理员操作不允许"),
+    ADMIN_USERNAME_EXISTS(70009, "管理员账号已存在");
 
     private final int code;
     private final String message;

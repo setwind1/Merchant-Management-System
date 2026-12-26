@@ -37,4 +37,9 @@ public final class ContentConstants {
     // ===================== 发布时间类型 =====================
     public static final String PUBLISH_NOW = "NOW";
     public static final String PUBLISH_SCHEDULED = "SCHEDULED";
+
+    // ===================== 任务材料类型 =====================
+    public static final String MATERIAL_TEXT = "TEXT";
+    public static final String MATERIAL_IMAGE = "IMAGE";
+    public static final String MATERIAL_FILE = "FILE";
 }

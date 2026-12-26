@@ -15,6 +15,8 @@ import team1.merchant.common.error.ErrorCode;
 import team1.merchant.common.exception.BizException;
 import team1.merchant.common.security.Role;
 import team1.merchant.common.util.JsonUtils;
+import team1.merchant.complaint.dto.AdminComplaintRow;
+import team1.merchant.complaint.dto.AdminComplaintStats;
 import team1.merchant.complaint.dto.ComplaintCardView;
 import team1.merchant.complaint.dto.ComplaintDetailView;
 import team1.merchant.complaint.dto.ComplaintHandleRequest;
@@ -32,7 +34,11 @@ import team1.merchant.shop.service.ShopProfileService;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -49,6 +55,8 @@ public class ComplaintServiceImpl implements ComplaintService {
     private static final int MAX_SUMMARY_LENGTH = 60;
     private static final int DEFAULT_SIZE = 10;
     private static final int MAX_SIZE = 100;
+    /** “即将超时”窗口：6 小时。 */
+    private static final int DUE_SOON_HOURS = 6;
 
     private final ComplaintMapper complaintMapper;
     private final ComplaintProcessMapper complaintProcessMapper;
@@ -211,6 +219,153 @@ public class ComplaintServiceImpl implements ComplaintService {
     }
 
     @Override
+    public PageResult<AdminComplaintRow> adminRows(String status, String type, Long merchantId,
+                                                   LocalDate start, LocalDate end, String sort,
+                                                   int page, int size) {
+        int pageNo = Math.max(1, page);
+        int pageSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        LambdaQueryWrapper<Complaint> wrapper = new LambdaQueryWrapper<Complaint>()
+                .eq(StringUtils.hasText(status), Complaint::getStatus, status)
+                .eq(StringUtils.hasText(type), Complaint::getType, type)
+                .eq(merchantId != null, Complaint::getMerchantId, merchantId)
+                .ge(start != null, Complaint::getCreateTime, start == null ? null : start.atStartOfDay())
+                .lt(end != null, Complaint::getCreateTime, end == null ? null : end.plusDays(1).atStartOfDay());
+        if ("urgent".equalsIgnoreCase(sort)) {
+            // 即将超时优先：在同一状态组内按到期时间排序，已超时在前
+            wrapper.orderByDesc(Complaint::getCreateTime);
+            List<Complaint> all = complaintMapper.selectList(wrapper);
+            LocalDateTime now = LocalDateTime.now();
+            all.sort((left, right) -> {
+                int rankCompare = Integer.compare(urgencyRank(left, now), urgencyRank(right, now));
+                if (rankCompare != 0) {
+                    return rankCompare;
+                }
+                LocalDateTime leftDeadline = effectiveDeadline(left);
+                LocalDateTime rightDeadline = effectiveDeadline(right);
+                return Comparator.nullsLast(Comparator.<LocalDateTime>naturalOrder())
+                        .compare(leftDeadline, rightDeadline);
+            });
+            int from = Math.min((pageNo - 1) * pageSize, all.size());
+            int to = Math.min(from + pageSize, all.size());
+            List<AdminComplaintRow> rows = all.subList(from, to).stream().map(this::toAdminRow).toList();
+            return PageResult.of(rows, all.size(), pageNo, pageSize);
+        }
+        wrapper.orderByDesc(Complaint::getCreateTime);
+        Page<Complaint> result = complaintMapper.selectPage(new Page<>(pageNo, pageSize), wrapper);
+        List<AdminComplaintRow> rows = result.getRecords().stream().map(this::toAdminRow).toList();
+        return PageResult.of(rows, result.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public AdminComplaintStats adminStats(String type, Long merchantId, LocalDate start, LocalDate end) {
+        List<Complaint> all = complaintMapper.selectList(new LambdaQueryWrapper<Complaint>()
+                .eq(StringUtils.hasText(type), Complaint::getType, type)
+                .eq(merchantId != null, Complaint::getMerchantId, merchantId)
+                .ge(start != null, Complaint::getCreateTime, start == null ? null : start.atStartOfDay())
+                .lt(end != null, Complaint::getCreateTime, end == null ? null : end.plusDays(1).atStartOfDay())
+                .select(Complaint::getId, Complaint::getStatus, Complaint::getAcceptDeadline,
+                        Complaint::getHandleDeadline));
+        LocalDateTime now = LocalDateTime.now();
+        long waitAccept = 0, processing = 0, waitConfirm = 0, closed = 0;
+        long acceptOverdue = 0, handleOverdue = 0, dueSoon = 0;
+        for (Complaint complaint : all) {
+            String status = complaint.getStatus();
+            if (ComplaintConstants.WAIT_ACCEPT.equals(status)) {
+                waitAccept++;
+                if (complaint.getAcceptDeadline() != null && complaint.getAcceptDeadline().isBefore(now)) {
+                    acceptOverdue++;
+                }
+            } else if (ComplaintConstants.PROCESSING.equals(status)) {
+                processing++;
+                if (complaint.getHandleDeadline() != null && complaint.getHandleDeadline().isBefore(now)) {
+                    handleOverdue++;
+                }
+            } else if (ComplaintConstants.WAIT_CONFIRM.equals(status)) {
+                waitConfirm++;
+            } else if (ComplaintConstants.CLOSED.equals(status)) {
+                closed++;
+            }
+            if (isDueSoon(complaint, now)) {
+                dueSoon++;
+            }
+        }
+        return new AdminComplaintStats(all.size(), waitAccept, processing, waitConfirm, closed,
+                acceptOverdue, handleOverdue, dueSoon);
+    }
+
+    @Override
+    public Long adminAccountId(Long complaintId) {
+        return requireById(complaintId).getAccountId();
+    }
+
+    @Override
+    public Map<Long, Long> countByAccountIds(java.util.Collection<Long> accountIds) {
+        Map<Long, Long> counts = new HashMap<>();
+        if (accountIds == null || accountIds.isEmpty()) {
+            return counts;
+        }
+        List<Long> ids = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return counts;
+        }
+        for (Complaint complaint : complaintMapper.selectList(new LambdaQueryWrapper<Complaint>()
+                .in(Complaint::getAccountId, ids)
+                .select(Complaint::getAccountId))) {
+            counts.merge(complaint.getAccountId(), 1L, Long::sum);
+        }
+        return counts;
+    }
+
+    private AdminComplaintRow toAdminRow(Complaint complaint) {
+        LocalDateTime now = LocalDateTime.now();
+        boolean acceptOverdue = ComplaintConstants.WAIT_ACCEPT.equals(complaint.getStatus())
+                && complaint.getAcceptDeadline() != null && complaint.getAcceptDeadline().isBefore(now);
+        boolean handleOverdue = ComplaintConstants.PROCESSING.equals(complaint.getStatus())
+                && complaint.getHandleDeadline() != null && complaint.getHandleDeadline().isBefore(now);
+        String summary = complaint.getContent() == null ? ""
+                : (complaint.getContent().length() <= MAX_SUMMARY_LENGTH
+                ? complaint.getContent() : complaint.getContent().substring(0, MAX_SUMMARY_LENGTH));
+        return new AdminComplaintRow(
+                complaint.getId(), complaint.getComplaintNo(), complaint.getMerchantId(),
+                complaint.getAccountId(), complaint.getType(), complaint.getStatus(), summary,
+                complaint.getCreateTime(), complaint.getAcceptDeadline(), complaint.getHandleDeadline(),
+                acceptOverdue, handleOverdue);
+    }
+
+    /**
+     * 紧急排序分组：0=已超时，1=6 小时内即将到期，2=其余（含非活跃状态与期限为空）。
+     */
+    private int urgencyRank(Complaint complaint, LocalDateTime now) {
+        LocalDateTime deadline = effectiveDeadline(complaint);
+        if (deadline == null) {
+            return 2;
+        }
+        if (deadline.isBefore(now)) {
+            return 0;
+        }
+        if (deadline.isBefore(now.plusHours(DUE_SOON_HOURS))) {
+            return 1;
+        }
+        return 2;
+    }
+
+    private LocalDateTime effectiveDeadline(Complaint complaint) {
+        if (ComplaintConstants.WAIT_ACCEPT.equals(complaint.getStatus())) {
+            return complaint.getAcceptDeadline();
+        }
+        if (ComplaintConstants.PROCESSING.equals(complaint.getStatus())) {
+            return complaint.getHandleDeadline();
+        }
+        return null;
+    }
+
+    private boolean isDueSoon(Complaint complaint, LocalDateTime now) {
+        LocalDateTime deadline = effectiveDeadline(complaint);
+        return deadline != null && !deadline.isBefore(now)
+                && deadline.isBefore(now.plusHours(DUE_SOON_HOURS));
+    }
+
+    @Override
     public ComplaintDetailView adminDetail(Long complaintId) {
         return buildDetail(requireById(complaintId));
     }
@@ -238,6 +393,17 @@ public class ComplaintServiceImpl implements ComplaintService {
         }
         String responsibility = request.responsibility().trim().toUpperCase();
         String measure = request.measure().trim().toUpperCase();
+        // 服务端枚举校验（前端同时保留下拉限制，历史数据不受影响）
+        if (!Set.of(ComplaintConstants.RESP_MERCHANT, ComplaintConstants.RESP_USER,
+                ComplaintConstants.RESP_BOTH, ComplaintConstants.RESP_UNKNOWN).contains(responsibility)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "责任认定只能是 MERCHANT / USER / BOTH / UNKNOWN");
+        }
+        if (!Set.of(ComplaintConstants.MEASURE_NONE, ComplaintConstants.MEASURE_WARNING,
+                ComplaintConstants.MEASURE_RECTIFY, ComplaintConstants.MEASURE_DISABLE).contains(measure)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "处理措施只能是 NONE / WARNING / RECTIFY / DISABLE");
+        }
         LocalDateTime now = LocalDateTime.now();
         transition(complaint, ComplaintConstants.PROCESSING, ComplaintConstants.WAIT_CONFIRM,
                 ComplaintConstants.ACTION_HANDLE, ComplaintConstants.OPERATOR_ADMIN, adminId,

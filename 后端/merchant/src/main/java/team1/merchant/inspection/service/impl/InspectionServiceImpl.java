@@ -15,6 +15,9 @@ import team1.merchant.common.error.ErrorCode;
 import team1.merchant.common.exception.BizException;
 import team1.merchant.common.security.Role;
 import team1.merchant.common.util.JsonUtils;
+import team1.merchant.inspection.dto.AdminInspectionRecordRow;
+import team1.merchant.inspection.dto.AdminRectificationDetail;
+import team1.merchant.inspection.dto.AdminRectificationSummary;
 import team1.merchant.inspection.dto.InspectionRecordView;
 import team1.merchant.inspection.dto.PlanGenerateRequest;
 import team1.merchant.inspection.dto.RecordSubmitRequest;
@@ -49,7 +52,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-
 /**
  * 巡检与整改实现。
  */
@@ -201,6 +203,15 @@ public class InspectionServiceImpl implements InspectionService {
             if (plan == null || !plan.getMerchantId().equals(request.merchantId())) {
                 throw new BizException(ErrorCode.NOT_FOUND, "巡检计划不存在");
             }
+            // 一条巡检计划只对应一条巡检记录：只允许在 WAIT_EXEC 时提交
+            if (!InspectionConstants.PLAN_WAIT.equals(plan.getStatus())) {
+                throw new BizException(ErrorCode.INSPECTION_PLAN_NOT_EXECUTABLE);
+            }
+            Long existing = recordMapper.selectCount(new LambdaQueryWrapper<InspectionRecord>()
+                    .eq(InspectionRecord::getPlanId, plan.getId()));
+            if (existing != null && existing > 0) {
+                throw new BizException(ErrorCode.INSPECTION_RECORD_EXISTS);
+            }
         }
 
         boolean anyFail = request.items().stream()
@@ -214,10 +225,14 @@ public class InspectionServiceImpl implements InspectionService {
         record.setResult(anyFail ? InspectionConstants.RESULT_FAIL : InspectionConstants.RESULT_PASS);
         record.setScore(request.score());
         record.setRemark(request.remark());
-        recordMapper.insert(record);
+        try {
+            recordMapper.insert(record);
+        } catch (DuplicateKeyException e) {
+            // 并发提交时由 uk_record_plan 兜底：一条计划只允许一条巡检记录
+            throw new BizException(ErrorCode.INSPECTION_RECORD_EXISTS);
+        }
 
-        List<String> problems = new ArrayList<>();
-        int sort = 0;
+        List<String> problems = new ArrayList<>();        int sort = 0;
         for (RecordSubmitRequest.Item item : request.items()) {
             String result = normalizeItemResult(item.result());
             if (InspectionConstants.RESULT_FAIL.equals(result) && !StringUtils.hasText(item.problemDesc())) {
@@ -246,13 +261,26 @@ public class InspectionServiceImpl implements InspectionService {
                     String.join("；", problems), "请按问题清单整改并在截止时间前提交材料",
                     now.plusDays(InspectionConstants.RECTIFY_DAYS));
             if (plan != null) {
-                updatePlanStatus(plan.getId(), InspectionConstants.PLAN_RECTIFYING);
+                // 一计划一记录：只有 WAIT_EXEC 可提交，条件更新防并发
+                int rows = planMapper.update(null, new LambdaUpdateWrapper<InspectionPlan>()
+                        .eq(InspectionPlan::getId, plan.getId())
+                        .eq(InspectionPlan::getStatus, InspectionConstants.PLAN_WAIT)
+                        .set(InspectionPlan::getStatus, InspectionConstants.PLAN_RECTIFYING));
+                if (rows == 0) {
+                    throw new BizException(ErrorCode.INSPECTION_PLAN_NOT_EXECUTABLE);
+                }
             }
             notifyService.writeInApp(merchantAccount(record.getMerchantId()), Role.MERCHANT,
                     NotifyConstants.MSG_INSPECTION, "巡检不通过，需整改",
                     String.join("；", problems), NotifyConstants.BIZ_INSPECTION, record.getId());
         } else if (plan != null) {
-            updatePlanStatus(plan.getId(), InspectionConstants.PLAN_CLOSED);
+            int rows = planMapper.update(null, new LambdaUpdateWrapper<InspectionPlan>()
+                    .eq(InspectionPlan::getId, plan.getId())
+                    .eq(InspectionPlan::getStatus, InspectionConstants.PLAN_WAIT)
+                    .set(InspectionPlan::getStatus, InspectionConstants.PLAN_CLOSED));
+            if (rows == 0) {
+                throw new BizException(ErrorCode.INSPECTION_PLAN_NOT_EXECUTABLE);
+            }
         }
         log.info("巡检记录提交 recordId={} result={} rectificationId={}",
                 record.getId(), record.getResult(), rectificationId);
@@ -437,6 +465,121 @@ public class InspectionServiceImpl implements InspectionService {
                 .map(item -> toRectificationView(item, List.of()))
                 .toList();
         return PageResult.of(views, result.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public PageResult<AdminRectificationSummary> adminRectificationRows(String status, int page, int size) {
+        int pageNo = Math.max(1, page);
+        int pageSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        Page<Rectification> result = rectificationMapper.selectPage(new Page<>(pageNo, pageSize),
+                new LambdaQueryWrapper<Rectification>()
+                        .eq(StringUtils.hasText(status), Rectification::getStatus, status)
+                        .orderByDesc(Rectification::getCreateTime));
+        List<Long> ids = result.getRecords().stream().map(Rectification::getId).toList();
+        Map<Long, RectificationView.SubmissionView> latest = latestSubmissionByRectification(ids);
+        List<AdminRectificationSummary> rows = result.getRecords().stream()
+                .map(item -> new AdminRectificationSummary(
+                        item.getId(), item.getMerchantId(), item.getSourceType(), item.getSourceId(),
+                        item.getProblemDesc(), item.getRequirement(), item.getDeadline(), item.getStatus(),
+                        item.getSubmitCount() == null ? 0 : item.getSubmitCount(),
+                        item.getRejectCount() == null ? 0 : item.getRejectCount(),
+                        item.getLastSubmitTime(), latest.get(item.getId())))
+                .toList();
+        return PageResult.of(rows, result.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public AdminRectificationDetail adminRectificationDetail(Long rectificationId) {
+        Rectification rectification = rectificationMapper.selectById(rectificationId);
+        if (rectification == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "整改任务不存在");
+        }
+        List<RectificationSubmission> submissions = submissionMapper.selectList(
+                new LambdaQueryWrapper<RectificationSubmission>()
+                        .eq(RectificationSubmission::getRectificationId, rectificationId)
+                        .orderByAsc(RectificationSubmission::getSubmitTime));
+        RectificationView view = toRectificationView(rectification, submissions);
+        return new AdminRectificationDetail(
+                view.id(), view.merchantId(), view.sourceType(), view.sourceId(),
+                view.problemDesc(), view.requirement(), view.deadline(), view.status(),
+                view.submitCount(), view.rejectCount(), view.lastSubmitTime(), view.submissions());
+    }
+
+    @Override
+    public PageResult<AdminInspectionRecordRow> adminRecords(Long merchantId, Long planId, String result,
+                                                              LocalDate start, LocalDate end, int page, int size) {
+        int pageNo = Math.max(1, page);
+        int pageSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        Page<InspectionRecord> records = recordMapper.selectPage(new Page<>(pageNo, pageSize),
+                new LambdaQueryWrapper<InspectionRecord>()
+                        .eq(merchantId != null, InspectionRecord::getMerchantId, merchantId)
+                        .eq(planId != null, InspectionRecord::getPlanId, planId)
+                        .eq(StringUtils.hasText(result), InspectionRecord::getResult, result)
+                        .ge(start != null, InspectionRecord::getInspectTime,
+                                start == null ? null : start.atStartOfDay())
+                        .lt(end != null, InspectionRecord::getInspectTime,
+                                end == null ? null : end.plusDays(1).atStartOfDay())
+                        .orderByDesc(InspectionRecord::getInspectTime));
+        List<Long> recordIds = records.getRecords().stream().map(InspectionRecord::getId).toList();
+        Map<Long, List<InspectionRecordItem>> itemsByRecord = new HashMap<>();
+        if (!recordIds.isEmpty()) {
+            for (InspectionRecordItem item : recordItemMapper.selectList(
+                    new LambdaQueryWrapper<InspectionRecordItem>()
+                            .in(InspectionRecordItem::getRecordId, recordIds)
+                            .orderByAsc(InspectionRecordItem::getSortNo))) {
+                itemsByRecord.computeIfAbsent(item.getRecordId(), key -> new ArrayList<>()).add(item);
+            }
+        }
+        List<AdminInspectionRecordRow> rows = records.getRecords().stream()
+                .map(record -> toAdminRecordRow(record,
+                        itemsByRecord.getOrDefault(record.getId(), List.of())))
+                .toList();
+        return PageResult.of(rows, records.getTotal(), pageNo, pageSize);
+    }
+
+    @Override
+    public AdminInspectionRecordRow adminRecordDetail(Long recordId) {
+        InspectionRecord record = recordMapper.selectById(recordId);
+        if (record == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "巡检记录不存在");
+        }
+        List<InspectionRecordItem> items = recordItemMapper.selectList(
+                new LambdaQueryWrapper<InspectionRecordItem>()
+                        .eq(InspectionRecordItem::getRecordId, recordId)
+                        .orderByAsc(InspectionRecordItem::getSortNo));
+        return toAdminRecordRow(record, items);
+    }
+
+    private AdminInspectionRecordRow toAdminRecordRow(InspectionRecord record,
+                                                     List<InspectionRecordItem> items) {
+        return new AdminInspectionRecordRow(
+                record.getId(), record.getPlanId(), record.getMerchantId(), record.getInspectorId(),
+                record.getInspectTime(), record.getResult(), record.getScore(), record.getRemark(),
+                items.stream().map(item -> new InspectionRecordView.ItemView(
+                        item.getItemName(), item.getResult(), item.getProblemDesc(),
+                        parseIds(item.getPhotoIds()))).toList());
+    }
+
+    /**
+     * 按当前页整改 ID 批量取每条的最新一次提交，避免 N+1。
+     */
+    private Map<Long, RectificationView.SubmissionView> latestSubmissionByRectification(List<Long> rectificationIds) {
+        Map<Long, RectificationView.SubmissionView> latest = new HashMap<>();
+        if (rectificationIds == null || rectificationIds.isEmpty()) {
+            return latest;
+        }
+        List<RectificationSubmission> submissions = submissionMapper.selectList(
+                new LambdaQueryWrapper<RectificationSubmission>()
+                        .in(RectificationSubmission::getRectificationId, rectificationIds)
+                        .orderByDesc(RectificationSubmission::getSubmitTime)
+                        .orderByDesc(RectificationSubmission::getSubmitNo));
+        for (RectificationSubmission item : submissions) {
+            latest.putIfAbsent(item.getRectificationId(), new RectificationView.SubmissionView(
+                    item.getSubmitNo() == null ? 0 : item.getSubmitNo(),
+                    item.getContent(), parseIds(item.getFileIds()), item.getSubmitTime(),
+                    item.getReviewResult(), item.getReviewOpinion(), item.getReviewTime()));
+        }
+        return latest;
     }
 
     // ===================== 内部方法 =====================

@@ -95,6 +95,22 @@ public interface ShopProfileService {
                                                                        int page, int size);
 
     /**
+     * 批量取商家名称（摊位名称），供管理端列表补展示名用；不存在或已删除的商家不在结果中。
+     */
+    java.util.Map<Long, String> shopNames(java.util.Collection<Long> merchantIds);
+
+    /**
+     * 管理端商家档案详情：档案 + 资质 + 信息变更记录 + 定位变更记录。
+     * 审核历史由 ShopApplicationService.adminHistory 提供，投诉/巡检通过各自管理端列表查询。
+     */
+    team1.merchant.shop.dto.AdminMerchantDetailResponse adminDetail(Long merchantId);
+
+    /**
+     * 按账号 ID 批量取商家简要信息（用户管理展示商家的归属用）。
+     */
+    java.util.Map<Long, team1.merchant.shop.dto.MerchantBrief> merchantBriefsByAccountIds(java.util.Collection<Long> accountIds);
+
+    /**
      * 营业状态自动切换（BR-40）：进入营业时段且当日已出摊 → 营业中；
      * 离开营业时段 → 休息中。条件更新，重复执行无副作用，返回变更条数。
      */

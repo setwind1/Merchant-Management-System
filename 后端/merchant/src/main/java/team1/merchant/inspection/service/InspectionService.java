@@ -1,6 +1,9 @@
 package team1.merchant.inspection.service;
 
 import team1.merchant.common.api.PageResult;
+import team1.merchant.inspection.dto.AdminInspectionRecordRow;
+import team1.merchant.inspection.dto.AdminRectificationDetail;
+import team1.merchant.inspection.dto.AdminRectificationSummary;
 import team1.merchant.inspection.dto.InspectionRecordView;
 import team1.merchant.inspection.dto.PlanGenerateRequest;
 import team1.merchant.inspection.dto.RecordSubmitRequest;
@@ -77,6 +80,27 @@ public interface InspectionService {
      * 管理端整改任务列表（按状态筛选）。
      */
     PageResult<RectificationView> adminRectifications(String status, int page, int size);
+
+    /**
+     * 管理端整改列表行：只含最近一次提交，不含全部提交记录。
+     */
+    PageResult<AdminRectificationSummary> adminRectificationRows(String status, int page, int size);
+
+    /**
+     * 管理端整改详情：不做商家归属过滤，返回全部提交记录。
+     */
+    AdminRectificationDetail adminRectificationDetail(Long rectificationId);
+
+    /**
+     * 管理端巡检记录列表：按商家、计划、结论、巡检时间范围筛选。
+     */
+    PageResult<AdminInspectionRecordRow> adminRecords(Long merchantId, Long planId, String result,
+                                                       LocalDate start, LocalDate end, int page, int size);
+
+    /**
+     * 管理端巡检记录详情。
+     */
+    AdminInspectionRecordRow adminRecordDetail(Long recordId);
 
     // ===================== 投诉联动 =====================
 

@@ -10,7 +10,6 @@ public final class InspectionConstants {
 
     // ===================== 计划状态 =====================
     public static final String PLAN_WAIT = "WAIT_EXEC";
-    public static final String PLAN_EXECUTED = "EXECUTED";
     public static final String PLAN_RECTIFYING = "RECTIFYING";
     public static final String PLAN_CLOSED = "CLOSED";
 

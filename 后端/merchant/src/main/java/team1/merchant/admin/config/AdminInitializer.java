@@ -50,6 +50,7 @@ public class AdminInitializer implements ApplicationRunner {
         admin.setIsSuper(1);
         admin.setStatus("ENABLED");
         admin.setLoginFailCount(0);
+        admin.setTokenVersion(1);
         adminMapper.insert(admin);
         log.warn("已创建内置超级管理员 username={}，请首次登录后立即修改默认密码", username);
     }

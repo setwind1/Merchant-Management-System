@@ -158,6 +158,12 @@ admin:
     username: ${ADMIN_INIT_USERNAME:admin}
     password: ${ADMIN_INIT_PASSWORD:admin123456}
 
+# 入驻资料项定义：启动时按固定 item_code 幂等补齐种子（只读配置，管理端不提供维护界面）
+application:
+  item:
+    init:
+      enabled: ${APPLICATION_ITEM_INIT_ENABLED:true}
+
 springdoc:
   api-docs:
     path: /v3/api-docs

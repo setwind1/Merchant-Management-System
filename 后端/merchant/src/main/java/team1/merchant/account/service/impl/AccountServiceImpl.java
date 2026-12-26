@@ -45,6 +45,7 @@ public class AccountServiceImpl implements AccountService {
 
     private static final Pattern PHONE_PATTERN = Pattern.compile("^1[3-9]\\d{9}$");
     private static final Duration BLOCK_TTL = Duration.ofDays(7);
+    private static final int EXPORT_LIMIT = 10000;
 
     private final AccountMapper accountMapper;
     private final UserProfileService userProfileService;
@@ -209,12 +210,77 @@ public class AccountServiceImpl implements AccountService {
     }
 
     @Override
+    public List<AdminUserView> adminExportList(String keyword, String status) {
+        LambdaQueryWrapper<Account> wrapper = new LambdaQueryWrapper<Account>()
+                .eq(StringUtils.hasText(status), Account::getStatus, status)
+                .orderByDesc(Account::getCreateTime)
+                .last("limit " + EXPORT_LIMIT);
+        if (StringUtils.hasText(keyword)) {
+            String trimmed = keyword.trim();
+            if (PHONE_PATTERN.matcher(trimmed).matches()) {
+                wrapper.eq(Account::getPhoneHash, phoneCryptor.hash(trimmed));
+            } else {
+                List<Long> accountIds = userProfileMapper.selectList(new LambdaQueryWrapper<UserProfile>()
+                                .like(UserProfile::getNickname, trimmed)
+                                .select(UserProfile::getAccountId))
+                        .stream().map(UserProfile::getAccountId).toList();
+                if (accountIds.isEmpty()) {
+                    return List.of();
+                }
+                wrapper.in(Account::getId, accountIds);
+            }
+        }
+        List<Account> accounts = accountMapper.selectList(wrapper);
+        return toAdminUserViews(accounts);
+    }
+
+    private List<AdminUserView> toAdminUserViews(List<Account> accounts) {
+        List<Long> ids = accounts.stream().map(Account::getId).toList();
+        Map<Long, UserProfile> profiles = new HashMap<>();
+        if (!ids.isEmpty()) {
+            for (UserProfile profile : userProfileMapper.selectList(
+                    new LambdaQueryWrapper<UserProfile>().in(UserProfile::getAccountId, ids))) {
+                profiles.put(profile.getAccountId(), profile);
+            }
+        }
+        return accounts.stream()
+                .map(account -> {
+                    UserProfile profile = profiles.get(account.getId());
+                    return new AdminUserView(
+                            account.getId(),
+                            profile == null ? null : profile.getNickname(),
+                            profile == null ? null : profile.getAvatar(),
+                            maskedPhone(account),
+                            account.getStatus(),
+                            account.getStatusReason(),
+                            account.getCreateTime(),
+                            account.getLastLoginTime());
+                })
+                .toList();
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public void ban(Long accountId, String reason) {
         if (!StringUtils.hasText(reason)) {
             throw new BizException(ErrorCode.REASON_REQUIRED);
         }
-        updateStatus(accountId, AccountStatus.BANNED, reason);
+        Account account = getById(accountId);
+        AccountStatus current = AccountStatus.of(account.getStatus());
+        // 状态机：NORMAL → BANNED；CLOSED 不可再封禁，BANNED 不可重复封禁
+        if (current != AccountStatus.NORMAL) {
+            throw new BizException(ErrorCode.ACCOUNT_STATUS_ILLEGAL,
+                    current == AccountStatus.CLOSED ? "账号已注销，不能封禁" : "账号已处于封禁状态");
+        }
+        int rows = accountMapper.update(null, new LambdaUpdateWrapper<Account>()
+                .eq(Account::getId, accountId)
+                .eq(Account::getStatus, AccountStatus.NORMAL.name())
+                .set(Account::getStatus, AccountStatus.BANNED.name())
+                .set(Account::getStatusReason, reason)
+                .set(Account::getStatusTime, LocalDateTime.now()));
+        if (rows == 0) {
+            throw new BizException(ErrorCode.ACCOUNT_STATUS_ILLEGAL, "账号状态已变化，请刷新");
+        }
         // 账号级阻断：已签发的令牌在过期前也立即失效（5.7.2）
         redisService.set(RedisKeys.authBlockedAccount(accountId), "1", BLOCK_TTL);
     }
@@ -222,7 +288,22 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void unban(Long accountId) {
-        updateStatus(accountId, AccountStatus.NORMAL, null);
+        Account account = getById(accountId);
+        AccountStatus current = AccountStatus.of(account.getStatus());
+        // 状态机：仅 BANNED → NORMAL；CLOSED 不可解封，NORMAL 不可重复解封
+        if (current != AccountStatus.BANNED) {
+            throw new BizException(ErrorCode.ACCOUNT_STATUS_ILLEGAL,
+                    current == AccountStatus.CLOSED ? "账号已注销，不能解封" : "账号当前未被封禁");
+        }
+        int rows = accountMapper.update(null, new LambdaUpdateWrapper<Account>()
+                .eq(Account::getId, accountId)
+                .eq(Account::getStatus, AccountStatus.BANNED.name())
+                .set(Account::getStatus, AccountStatus.NORMAL.name())
+                .set(Account::getStatusReason, null)
+                .set(Account::getStatusTime, LocalDateTime.now()));
+        if (rows == 0) {
+            throw new BizException(ErrorCode.ACCOUNT_STATUS_ILLEGAL, "账号状态已变化，请刷新");
+        }
         redisService.delete(RedisKeys.authBlockedAccount(accountId));
     }
 
@@ -235,7 +316,24 @@ public class AccountServiceImpl implements AccountService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void close(Long accountId, String reason) {
-        updateStatus(accountId, AccountStatus.CLOSED, reason);
+        if (!StringUtils.hasText(reason)) {
+            throw new BizException(ErrorCode.REASON_REQUIRED);
+        }
+        Account account = getById(accountId);
+        AccountStatus current = AccountStatus.of(account.getStatus());
+        // 状态机：NORMAL / BANNED → CLOSED；已注销不可重复注销
+        if (current == AccountStatus.CLOSED) {
+            throw new BizException(ErrorCode.ACCOUNT_STATUS_ILLEGAL, "账号已注销");
+        }
+        int rows = accountMapper.update(null, new LambdaUpdateWrapper<Account>()
+                .eq(Account::getId, accountId)
+                .in(Account::getStatus, AccountStatus.NORMAL.name(), AccountStatus.BANNED.name())
+                .set(Account::getStatus, AccountStatus.CLOSED.name())
+                .set(Account::getStatusReason, reason)
+                .set(Account::getStatusTime, LocalDateTime.now()));
+        if (rows == 0) {
+            throw new BizException(ErrorCode.ACCOUNT_STATUS_ILLEGAL, "账号状态已变化，请刷新");
+        }
         redisService.set(RedisKeys.authBlockedAccount(accountId), "1", BLOCK_TTL);
     }
 
@@ -243,6 +341,18 @@ public class AccountServiceImpl implements AccountService {
     public String decryptPhone(Long accountId) {
         Account account = getById(accountId);
         return phoneCryptor.decrypt(account.getPhoneCipher());
+    }
+
+    @Override
+    public List<Account> listByIds(java.util.Collection<Long> accountIds) {
+        if (accountIds == null || accountIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return accountMapper.selectList(new LambdaQueryWrapper<Account>().in(Account::getId, ids));
     }
 
     private void updateStatus(Long accountId, AccountStatus status, String reason) {

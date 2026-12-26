@@ -572,6 +572,33 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    public OrderDetailView adminDetail(Long orderId) {
+        Orders order = ordersMapper.selectById(orderId);
+        if (order == null) {
+            throw new BizException(ErrorCode.ORDER_NOT_FOUND);
+        }
+        return buildDetail(order);
+    }
+
+    @Override
+    public Map<Long, Long> countByAccountIds(java.util.Collection<Long> accountIds) {
+        Map<Long, Long> counts = new HashMap<>();
+        if (accountIds == null || accountIds.isEmpty()) {
+            return counts;
+        }
+        List<Long> ids = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return counts;
+        }
+        for (Orders order : ordersMapper.selectList(new LambdaQueryWrapper<Orders>()
+                .in(Orders::getAccountId, ids)
+                .select(Orders::getAccountId))) {
+            counts.merge(order.getAccountId(), 1L, Long::sum);
+        }
+        return counts;
+    }
+
+    @Override
     public PageResult<OrderCardView> userList(Long accountId, String group, int page, int size) {
         LambdaQueryWrapper<Orders> wrapper = new LambdaQueryWrapper<Orders>()
                 .eq(Orders::getAccountId, accountId);

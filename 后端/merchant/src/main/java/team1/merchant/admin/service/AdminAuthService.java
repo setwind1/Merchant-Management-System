@@ -19,4 +19,10 @@ public interface AdminAuthService {
      * 注销：把当前令牌 jti 写入黑名单。
      */
     void logout(String token);
+
+    /**
+     * 管理员修改自身密码：校验原密码与强度，更新哈希并递增令牌版本，
+     * 使其所有已签发令牌（含当前会话）失效。
+     */
+    void changePassword(Long adminId, String oldPassword, String newPassword);
 }

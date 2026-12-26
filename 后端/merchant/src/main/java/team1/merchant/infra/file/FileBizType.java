@@ -17,6 +17,9 @@ public enum FileBizType {
     /** 头像（用户/商家），公开。 */
     AVATAR(true),
 
+    /** 公告正文图片，公开，由 Nginx 直出（公告为单向公开通知，不含敏感资料）。 */
+    ANNOUNCEMENT_IMAGE(true),
+
     /** 资质材料（身份证、健康证、许可证），私有。 */
     QUALIFICATION(false),
 
@@ -27,7 +30,10 @@ public enum FileBizType {
     RECTIFICATION(false),
 
     /** 任务提交材料，私有。 */
-    TASK(false);
+    TASK(false),
+
+    /** 巡检现场照片，私有。 */
+    INSPECTION(false);
 
     private final boolean publicByDefault;
 

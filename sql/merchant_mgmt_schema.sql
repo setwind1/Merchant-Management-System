@@ -6,6 +6,14 @@
 --   《商户管理系统技术设计说明书》V1.1
 -- 数据库：MySQL 8.0  /  InnoDB  /  utf8mb4  /  utf8mb4_0900_ai_ci
 -- ---------------------------------------------------------------------
+-- 本次版本说明（2026-12-26）：同步管理端后端缺口补齐
+--   - admin.token_version 令牌版本列
+--   - inspection_plan 取消 EXECUTED；inspection_record.plan_id 唯一索引 uk_record_plan
+--   - audit_log 注释：operator_role 增加 ANONYMOUS、module 增加 ADMIN_ACCOUNT、action 增加相关值
+--   - upload_file.biz_type 注释增加 ANNOUNCEMENT_IMAGE、INSPECTION
+--   - 字典种子见 sql/seed_sys_dict.sql；入驻资料项由后端 ApplicationItemInitializer 启动补齐
+--   - 已有数据库升级请执行 sql/migration_admin_gap_fix.sql（内含数据预检查）
+-- ---------------------------------------------------------------------
 -- 全局约定（对应技术设计说明书 5.2 ~ 5.5）
 --   1. 主键 bigint 雪花 ID，由应用生成，不使用自增；返回前端统一转字符串。
 --   2. 金额 decimal(10,2)，禁止 float / double。
@@ -384,6 +392,7 @@ CREATE TABLE `admin` (
   `last_login_time`  datetime(3) DEFAULT NULL          COMMENT '最近登录时间',
   `last_login_ip`    varchar(45) DEFAULT NULL          COMMENT '最近登录IP',
   `deleted`          tinyint     NOT NULL DEFAULT 0    COMMENT '逻辑删除：0-正常 1-已删除',
+  `token_version`    int         NOT NULL DEFAULT 1    COMMENT '令牌版本：改密/停用/重置密码时+1，旧令牌立即失效',
   `version`          int         NOT NULL DEFAULT 1    COMMENT '乐观锁版本号',
   `create_time`      datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `update_time`      datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
@@ -1011,7 +1020,7 @@ CREATE TABLE `inspection_plan` (
   `merchant_id`  bigint      NOT NULL                  COMMENT '商家ID',
   `template_id`  bigint      DEFAULT NULL              COMMENT '巡检项模板ID',
   `inspector_id` bigint      DEFAULT NULL              COMMENT '负责人，关联admin.id',
-  `status`       varchar(20) NOT NULL DEFAULT 'WAIT_EXEC' COMMENT '状态：WAIT_EXEC-待执行 EXECUTED-已执行 RECTIFYING-整改中 CLOSED-已闭环',
+  `status`       varchar(20) NOT NULL DEFAULT 'WAIT_EXEC' COMMENT '状态：WAIT_EXEC-待执行 RECTIFYING-整改中 CLOSED-已闭环（一条计划只对应一条巡检记录，已取消 EXECUTED）',
   `notified`     tinyint     NOT NULL DEFAULT 0        COMMENT '是否已发送巡检前1天提醒：1-是 0-否',
   `version`      int         NOT NULL DEFAULT 1        COMMENT '乐观锁版本号',
   `create_time`  datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
@@ -1039,9 +1048,10 @@ CREATE TABLE `inspection_record` (
   `remark`       varchar(500) DEFAULT NULL             COMMENT '总体说明',
   `create_time`  datetime(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_record_plan` (`plan_id`),
   KEY `idx_record_merchant` (`merchant_id`, `inspect_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-  COMMENT='巡检记录：与商家、日期绑定，可在商家档案中查询';
+  COMMENT='巡检记录：与商家、日期绑定，可在商家档案中查询；一条计划只对应一条记录（plan_id 唯一，NULL 允许多个临时巡检）';
 
 -- ---------------------------------------------------------------------
 -- 39. inspection_record_item 巡检记录明细
@@ -1149,7 +1159,7 @@ CREATE TABLE `merchant_daily_stats` (
 DROP TABLE IF EXISTS `upload_file`;
 CREATE TABLE `upload_file` (
   `id`            bigint       NOT NULL                COMMENT '主键，雪花ID',
-  `biz_type`      varchar(30)  NOT NULL                COMMENT '业务类型：PRODUCT_IMAGE-菜品图 AVATAR-头像 QUALIFICATION-资质材料 COMPLAINT-投诉凭证 RECTIFICATION-整改材料 TASK-任务材料',
+  `biz_type`      varchar(30)  NOT NULL                COMMENT '业务类型：PRODUCT_IMAGE-菜品图 AVATAR-头像 ANNOUNCEMENT_IMAGE-公告图片 QUALIFICATION-资质材料 COMPLAINT-投诉凭证 RECTIFICATION-整改材料 TASK-任务材料 INSPECTION-巡检照片',
   `biz_id`        bigint       DEFAULT NULL            COMMENT '关联业务对象ID，上传后未绑定时为空',
   `file_name`     varchar(255) DEFAULT NULL            COMMENT '原始文件名',
   `file_path`     varchar(500) NOT NULL                COMMENT '相对路径（位于JAR之外的上传目录）',
@@ -1175,10 +1185,10 @@ CREATE TABLE `audit_log` (
   `id`             bigint       NOT NULL               COMMENT '主键，雪花ID',
   `operator_id`    bigint       DEFAULT NULL           COMMENT '操作人ID',
   `operator_name`  varchar(50)  DEFAULT NULL           COMMENT '操作人名称快照',
-  `operator_role`  varchar(20)  NOT NULL DEFAULT 'ADMIN' COMMENT '操作人角色：ADMIN/USER/MERCHANT',
+  `operator_role`  varchar(20)  NOT NULL DEFAULT 'ADMIN' COMMENT '操作人角色：ADMIN/USER/MERCHANT/SYSTEM/ANONYMOUS（登录失败时为 ANONYMOUS）',
   `ip`             varchar(45)  DEFAULT NULL           COMMENT '操作IP',
-  `module`         varchar(30)  NOT NULL               COMMENT '所属模块：AUTH-登录登出 MERCHANT_AUDIT-商家审核 MERCHANT_PROFILE-商家档案 ANNOUNCEMENT_TASK-公告任务 INSPECTION-巡检 COMPLAINT-投诉处理 USER-用户管理 AUDIT_LOG-审计日志 FILE-文件访问',
-  `action`         varchar(50)  NOT NULL               COMMENT '操作类型：CREATE/UPDATE/DELETE/PUBLISH/WITHDRAW/AUDIT/STOP/RESUME/EXPORT/VIEW_LOGIN/LOGIN/LOGOUT',
+  `module`         varchar(30)  NOT NULL               COMMENT '所属模块：AUTH-登录登出 ADMIN_ACCOUNT-管理员账号 MERCHANT_AUDIT-商家审核 MERCHANT_PROFILE-商家档案 ANNOUNCEMENT_TASK-公告任务 INSPECTION-巡检 COMPLAINT-投诉处理 USER-用户管理 AUDIT_LOG-审计日志 FILE-文件访问',
+  `action`         varchar(50)  NOT NULL               COMMENT '操作类型：CREATE/UPDATE/DELETE/PUBLISH/WITHDRAW/AUDIT/STOP/RESUME/EXPORT/VIEW/HANDLE/LOGIN/LOGOUT/CHANGE_PASSWORD/RESET_PASSWORD',
   `object_type`    varchar(30)  DEFAULT NULL           COMMENT '对象类型：MERCHANT/COMPLAINT/ANNOUNCEMENT/TASK/INSPECTION/USER/PHONE/ORDER',
   `object_id`      bigint       DEFAULT NULL           COMMENT '对象ID',
   `before_snapshot` json        DEFAULT NULL           COMMENT '变更前关键字段摘要',

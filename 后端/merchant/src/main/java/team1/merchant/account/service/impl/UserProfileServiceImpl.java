@@ -91,6 +91,24 @@ public class UserProfileServiceImpl implements UserProfileService {
         userProfileMapper.updateById(profile);
     }
 
+    @Override
+    public java.util.Map<Long, String> nicknames(java.util.Collection<Long> accountIds) {
+        java.util.Map<Long, String> names = new java.util.HashMap<>();
+        if (accountIds == null || accountIds.isEmpty()) {
+            return names;
+        }
+        java.util.List<Long> ids = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return names;
+        }
+        for (UserProfile profile : userProfileMapper.selectList(new LambdaQueryWrapper<UserProfile>()
+                .in(UserProfile::getAccountId, ids)
+                .select(UserProfile::getAccountId, UserProfile::getNickname))) {
+            names.put(profile.getAccountId(), profile.getNickname());
+        }
+        return names;
+    }
+
     private String defaultNickname() {
         return DEFAULT_NICKNAME_PREFIX + String.format("%04d", RANDOM.nextInt(NICKNAME_RANDOM_BOUND));
     }
